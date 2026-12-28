@@ -1,4 +1,4 @@
-import { t } from './i18n.js';
+import { t } from './i18n.js?v=3';
 
 /**
  * Korean Cartographic Symbol Catalog (우리나라 기호 · 공통 기호 · 세계 기호)

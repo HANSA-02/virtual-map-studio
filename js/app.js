@@ -1,9 +1,16 @@
-import { CATEGORIES, SYMBOL_CATALOG, SYMBOL_MAP, SUBWAY_COLORS, UNOPENED_ELIGIBLE_TYPES, drawSymbolThumbnail } from './catalog.js';
-import { TerrainEngine } from './terrain.js';
-import { renderMapScene, computeScaleBarInfo, flattenCurvePoints, getBuildingRotateHandle } from './renderer.js';
-import { buildSampleMap } from './sampleMap.js';
-import { getLang, setLang, t, getSymbolText } from './i18n.js';
-import { BUILDING_SHAPES, findOverlappingBuildingCluster, mergeBuildings, isPointInBuilding } from './buildingGeometry.js';
+import { CATEGORIES, SYMBOL_CATALOG, SYMBOL_MAP, SUBWAY_COLORS, UNOPENED_ELIGIBLE_TYPES, drawSymbolThumbnail } from './catalog.js?v=3';
+import { TerrainEngine } from './terrain.js?v=3';
+import { renderMapScene, computeScaleBarInfo, flattenCurvePoints, getBuildingRotateHandle } from './renderer.js?v=3';
+import { buildSampleMap } from './sampleMap.js?v=3';
+import { getLang, setLang, t, getSymbolText } from './i18n.js?v=3';
+import { BUILDING_SHAPES, findOverlappingBuildingCluster, mergeBuildings, isPointInBuilding } from './buildingGeometry.js?v=3';
+import {
+  detectExternalFileKind,
+  decodePngHeightmap,
+  parseAsciiDem,
+  parseVectorText,
+  parseOpenTtdSave
+} from './importers.js?v=3';
 
 class VirtualMapApp {
   constructor() {
@@ -41,6 +48,7 @@ class VirtualMapApp {
     this.brushAngle = 0;
     this.brushAspect = 2.4;
     this.terrainLineStart = null;
+    this.pendingImport = null;
 
     // Viewport / Camera State
     this.zoom = 0.65;
@@ -225,7 +233,34 @@ class VirtualMapApp {
     document.getElementById('input-load-vrmap').addEventListener('change', (e) => this.loadVrmapFromInput(e));
     document.getElementById('btn-export-png').addEventListener('click', () => this.exportPNG());
 
-    // Drag & drop .vrmap file onto viewport
+    // External Map Import Modal (QGIS / Cities: Skylines / OpenTTD)
+    const importModal = document.getElementById('import-modal');
+    const closeImportModal = () => importModal.classList.add('hidden');
+    document.getElementById('btn-import-ext').addEventListener('click', () => {
+      importModal.classList.remove('hidden');
+    });
+    document.getElementById('btn-close-import').addEventListener('click', closeImportModal);
+    document.getElementById('btn-cancel-import').addEventListener('click', closeImportModal);
+    importModal.addEventListener('click', (e) => {
+      if (e.target === importModal) closeImportModal();
+    });
+    document.getElementById('btn-pick-ext-file').addEventListener('click', () => {
+      document.getElementById('input-import-ext').click();
+    });
+    document.getElementById('input-import-ext').addEventListener('change', (e) => {
+      const f = e.target.files?.[0];
+      if (f) this.handleExternalMapFile(f);
+      e.target.value = '';
+    });
+    document.getElementById('btn-apply-import').addEventListener('click', () => {
+      this.applyPendingImport();
+      closeImportModal();
+    });
+    document.getElementById('btn-export-heightmap').addEventListener('click', () => {
+      this.exportHeightmapPNG();
+    });
+
+    // Drag & drop .vrmap or external map file onto viewport
     this.dom.viewport.addEventListener('dragover', (e) => {
       e.preventDefault();
       this.dom.viewport.classList.add('drag-over');
@@ -237,7 +272,16 @@ class VirtualMapApp {
       e.preventDefault();
       this.dom.viewport.classList.remove('drag-over');
       const file = e.dataTransfer?.files?.[0];
-      if (file) this.readVrmapFile(file);
+      if (!file) return;
+      const lower = file.name.toLowerCase();
+      if (lower.endsWith('.vrmap')) {
+        this.readVrmapFile(file);
+      } else if (lower.endsWith('.json')) {
+        this.readVrmapFile(file);
+      } else {
+        importModal.classList.remove('hidden');
+        this.handleExternalMapFile(file);
+      }
     });
 
     // Quick mode buttons
@@ -661,6 +705,7 @@ class VirtualMapApp {
         b.addEventListener('click', () => {
           this.brushShape = shapeId;
           this.terrainLineStart = null;
+    this.pendingImport = null;
           this._updateDescriptionPanel();
           this.render();
         });
@@ -1630,6 +1675,7 @@ class VirtualMapApp {
           sign * this.brushStrength * 1.4
         );
         this.terrainLineStart = null;
+    this.pendingImport = null;
         this.render();
       }
       this.isBrushing = false;
@@ -2156,6 +2202,13 @@ class VirtualMapApp {
   loadVrmapText(rawText) {
     try {
       const data = JSON.parse(rawText);
+      if (data && (data.type === 'FeatureCollection' || data.type === 'Feature') && !data.heights) {
+        const imported = parseVectorText('imported.geojson', rawText);
+        this.pendingImport = imported;
+        this._populateImportModal(imported, 'imported.geojson');
+        document.getElementById('import-modal').classList.remove('hidden');
+        return;
+      }
       if (!data || (!Array.isArray(data.features) && !Array.isArray(data.heights))) {
         throw new Error('Invalid vrmap payload');
       }
@@ -2200,6 +2253,178 @@ class VirtualMapApp {
     } catch (err) {
       alert(t('vrmapError'));
     }
+  }
+
+  async handleExternalMapFile(file) {
+    const fileNameEl = document.getElementById('import-file-name');
+    const applyBtn = document.getElementById('btn-apply-import');
+    fileNameEl.textContent = file.name;
+    applyBtn.disabled = true;
+
+    try {
+      const buf = await file.arrayBuffer();
+      const bytes = new Uint8Array(buf);
+      const kind = detectExternalFileKind(file.name, bytes);
+
+      let result;
+      if (kind === 'heightmap_png') {
+        result = await decodePngHeightmap(bytes);
+      } else if (kind === 'openttd') {
+        result = await parseOpenTtdSave(bytes);
+      } else if (kind === 'asc') {
+        const text = new TextDecoder('utf-8').decode(bytes);
+        result = parseAsciiDem(text);
+      } else if (kind === 'geojson' || kind === 'kml' || kind === 'gpx') {
+        const text = new TextDecoder('utf-8').decode(bytes);
+        result = parseVectorText(file.name, text);
+      } else {
+        throw new Error('UNSUPPORTED');
+      }
+
+      this.pendingImport = result;
+      this._populateImportModal(result, file.name);
+    } catch (err) {
+      this.pendingImport = null;
+      document.getElementById('import-detected-box').classList.add('hidden');
+      if (err?.message === 'OPENTTD_UNSUPPORTED_COMP') {
+        alert(t('importOttdCompError'));
+      } else {
+        alert(t('importError'));
+      }
+    }
+  }
+
+  _populateImportModal(result, fileName) {
+    document.getElementById('import-file-name').textContent = fileName;
+    document.getElementById('import-detected-label').textContent = result.label;
+    document.getElementById('imp-width-km').value = String(result.suggestedWidthKm || 12);
+    document.getElementById('imp-height-km').value = String(result.suggestedHeightKm || 9);
+
+    const terrainOpts = document.getElementById('imp-terrain-opts');
+    if (result.kind === 'heightmap' || result.kind === 'dem' || result.kind === 'openttd') {
+      terrainOpts.classList.remove('hidden');
+      document.getElementById('imp-sea-level').value = String(result.suggestedSeaLevel ?? 0);
+      document.getElementById('imp-max-elev').value = String(result.suggestedMaxElev ?? 420);
+      document.getElementById('imp-max-elev').parentElement.style.display = result.kind === 'heightmap' ? '' : 'none';
+    } else {
+      terrainOpts.classList.add('hidden');
+    }
+
+    document.getElementById('import-detected-box').classList.remove('hidden');
+    document.getElementById('btn-apply-import').disabled = false;
+  }
+
+  applyPendingImport() {
+    const data = this.pendingImport;
+    if (!data) return;
+
+    const wKm = Math.max(0.5, Math.min(500, Number(document.getElementById('imp-width-km').value) || 12));
+    const hKm = Math.max(0.5, Math.min(500, Number(document.getElementById('imp-height-km').value) || 9));
+    const seaLevel = Number(document.getElementById('imp-sea-level').value) || 0;
+    const maxElev = Math.max(20, Number(document.getElementById('imp-max-elev').value) || 420);
+    const mergeExisting = document.getElementById('imp-merge-existing').checked;
+
+    this.pushHistory();
+    this.cancelActiveDraw();
+    this.selectedId = null;
+    this.selectedIds = [];
+
+    if (!mergeExisting) {
+      this.features = [];
+      this.terrain.resizeDimensions(wKm, hKm, false);
+    } else if (wKm !== this.terrain.widthKm || hKm !== this.terrain.heightKm) {
+      const oldW = this.terrain.worldW;
+      const oldH = this.terrain.worldH;
+      this.terrain.resizeDimensions(wKm, hKm, true);
+      const sx = this.terrain.worldW / oldW;
+      const sy = this.terrain.worldH / oldH;
+      for (const f of this.features) {
+        if (f.points) f.points = f.points.map((p) => ({ x: p.x * sx, y: p.y * sy }));
+        else {
+          f.x *= sx;
+          f.y *= sy;
+        }
+      }
+    }
+
+    if (data.kind === 'heightmap') {
+      this.terrain.importElevationGrid(data.cols, data.rows, data.normGrid, 0, maxElev, true);
+      this.terrain.seaLevel = seaLevel;
+    } else if (data.kind === 'dem') {
+      this.terrain.importElevationGrid(data.cols, data.rows, data.elevGrid, data.minElev, data.maxElev, false);
+      this.terrain.seaLevel = seaLevel;
+    } else if (data.kind === 'openttd') {
+      this.terrain.importElevationGrid(data.cols, data.rows, data.elevGrid, -12, 400, false);
+      this.terrain.seaLevel = seaLevel;
+    }
+
+    if (Array.isArray(data.features) && data.features.length > 0) {
+      const basePxPerKm = 2400 / Math.max(data.suggestedWidthKm, data.suggestedHeightKm);
+      const baseW = Math.max(200, Math.round(data.suggestedWidthKm * basePxPerKm));
+      const baseH = Math.max(200, Math.round(data.suggestedHeightKm * basePxPerKm));
+      const sx = this.terrain.worldW / baseW;
+      const sy = this.terrain.worldH / baseH;
+
+      for (const raw of data.features) {
+        const f = JSON.parse(JSON.stringify(raw));
+        if (f.points) {
+          f.points = f.points.map((p) => ({ x: Math.round(p.x * sx * 10) / 10, y: Math.round(p.y * sy * 10) / 10 }));
+        } else {
+          f.x = Math.round(f.x * sx);
+          f.y = Math.round(f.y * sy);
+          if (f.w) f.w = Math.max(6, Math.round(f.w * sx));
+          if (f.h) f.h = Math.max(6, Math.round(f.h * sy));
+        }
+        this.features.push(f);
+      }
+    }
+
+    this._updateTerrainReadout();
+    this._updateMapSizeUI();
+    this._updateDescriptionPanel();
+    this.fitToViewport();
+    this.render();
+  }
+
+  exportHeightmapPNG() {
+    const size = 1081; // Cities: Skylines 1 standard 1081x1081 heightmap
+    const c = document.createElement('canvas');
+    c.width = size;
+    c.height = size;
+    const ctx = c.getContext('2d');
+    const img = ctx.createImageData(size, size);
+    const data = img.data;
+
+    let minH = Infinity;
+    let maxH = -Infinity;
+    for (let i = 0; i < this.terrain.heights.length; i++) {
+      if (this.terrain.heights[i] < minH) minH = this.terrain.heights[i];
+      if (this.terrain.heights[i] > maxH) maxH = this.terrain.heights[i];
+    }
+    const sea = this.terrain.seaLevel;
+    const low = Math.min(minH, sea - 30);
+    const high = Math.max(maxH, sea + 200);
+    const span = Math.max(1, high - low);
+
+    for (let py = 0; py < size; py++) {
+      const wy = (py / (size - 1)) * this.terrain.worldH;
+      for (let px = 0; px < size; px++) {
+        const wx = (px / (size - 1)) * this.terrain.worldW;
+        const elev = this.terrain.sampleElevation(wx, wy);
+        const v = Math.max(0, Math.min(255, Math.round(((elev - low) / span) * 255)));
+        const idx = (py * size + px) * 4;
+        data[idx] = v;
+        data[idx + 1] = v;
+        data[idx + 2] = v;
+        data[idx + 3] = 255;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+
+    const link = document.createElement('a');
+    link.download = `heightmap-${this.terrain.widthKm}x${this.terrain.heightKm}km-1081x1081.png`;
+    link.href = c.toDataURL('image/png');
+    link.click();
   }
 
   exportPNG() {

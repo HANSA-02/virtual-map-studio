@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>가상 지도 제작기 — Korean Cartography Studio</title>
   <link rel="icon" type="image/svg+xml" href="assets/logo.svg" />
-  <link rel="stylesheet" href="css/styles.css" />
+  <link rel="stylesheet" href="css/styles.css?v=3" />
 </head>
 <body>
   <div id="app">
@@ -71,6 +71,7 @@
         </div>
         <button id="btn-save-vrmap" class="top-btn" data-i18n="saveVrmap" title="이 사이트에서 다시 열 수 있는 .vrmap 파일로 내보내기">.vrmap 내보내기</button>
         <button id="btn-load-vrmap" class="top-btn" data-i18n="loadVrmap" title=".vrmap 파일 열기 (캔버스로 드래그도 가능)">.vrmap 열기</button>
+        <button id="btn-import-ext" class="top-btn accent" data-i18n="importExtBtn" title="QGIS(GeoJSON/KML/GPX/ASC), 시티즈 스카이라인(높이맵 PNG), OpenTTD(.sav/.scn)">외부 지도</button>
         <input type="file" id="input-load-vrmap" accept=".vrmap,.json,application/json" hidden />
         <button id="btn-export-png" class="top-btn primary" data-i18n="exportPng" title="현재 지도를 고해상도 PNG 이미지로 저장">PNG 내보내기</button>
         <select id="select-lang" class="lang-select" title="언어 / Language / 言語">
@@ -246,6 +247,55 @@
     </main>
   </div>
 
-  <script type="module" src="js/app.js?v=2"></script>
+  <!-- External Map Import Modal (QGIS / Cities: Skylines / OpenTTD) -->
+  <div id="import-modal" class="modal-backdrop hidden">
+    <div class="import-modal-card">
+      <div class="modal-header">
+        <span data-i18n="importModalTitle">외부 지도 가져오기 (QGIS · 시티즈 스카이라인 · OpenTTD)</span>
+        <button type="button" id="btn-close-import" class="modal-close-x">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-desc" data-i18n="importModalDesc">QGIS 벡터/DEM(.geojson, .kml, .gpx, .asc), 시티즈 스카이라인 높이맵(.png 8/16-bit), OpenTTD 맵(.sav, .scn, .png)을 불러옵니다.</p>
+        <div class="import-file-row">
+          <button type="button" id="btn-pick-ext-file" class="top-btn primary" data-i18n="importPickFile">파일 선택</button>
+          <span id="import-file-name" class="import-file-name" data-i18n="importNoFile">선택된 파일 없음</span>
+          <input type="file" id="input-import-ext" accept=".geojson,.json,.kml,.gpx,.asc,.grd,.png,.sav,.scn" hidden />
+        </div>
+        <div id="import-detected-box" class="import-detected-box hidden">
+          <div id="import-detected-label" class="import-detected-label"></div>
+          <div class="size-inputs-row">
+            <label><span data-i18n="widthKm">가로(km)</span>
+              <input type="number" id="imp-width-km" min="0.5" max="500" step="0.1" value="12" />
+            </label>
+            <span class="times-sep">×</span>
+            <label><span data-i18n="heightKm">세로(km)</span>
+              <input type="number" id="imp-height-km" min="0.5" max="500" step="0.1" value="9" />
+            </label>
+          </div>
+          <div id="imp-terrain-opts" class="size-inputs-row hidden">
+            <label><span data-i18n="impSeaLevel">해수면(m)</span>
+              <input type="number" id="imp-sea-level" min="-200" max="500" step="5" value="40" />
+            </label>
+            <label><span data-i18n="impMaxElev">최대 표고(m)</span>
+              <input type="number" id="imp-max-elev" min="20" max="2000" step="20" value="420" />
+            </label>
+          </div>
+          <label class="preserve-check">
+            <input type="checkbox" id="imp-merge-existing" />
+            <span data-i18n="impMergeExisting">현재 지도 객체 위에 겹쳐서 추가</span>
+          </label>
+        </div>
+        <div class="modal-footer">
+          <button type="button" id="btn-export-heightmap" class="top-btn dark-outline" data-i18n="exportHeightmap">높이맵 PNG 내보내기</button>
+          <div class="modal-footer-right">
+            <button type="button" id="btn-cancel-import" class="top-btn dark-outline" data-i18n="close">닫기</button>
+            <button type="button" id="btn-apply-import" class="top-btn primary" data-i18n="importApply" disabled>가져오기 적용</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="js/app.js?v=3"></script>
 </body>
 </html>

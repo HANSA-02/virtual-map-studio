@@ -101,6 +101,29 @@ export class TerrainEngine {
     this.dirty = true;
   }
 
+  /**
+   * Resample an imported heightmap/DEM grid onto the terrain heightfield.
+   */
+  importElevationGrid(srcCols, srcRows, srcGrid, minElev = 0, maxElev = 400, isNormalized = false) {
+    const span = maxElev - minElev;
+    for (let r = 0; r < this.gridRows; r++) {
+      const sy = (r / Math.max(1, this.gridRows - 1)) * (srcRows - 1);
+      const iy = Math.min(srcRows - 2, Math.floor(sy));
+      const fy = sy - iy;
+      for (let c = 0; c < this.gridCols; c++) {
+        const sx = (c / Math.max(1, this.gridCols - 1)) * (srcCols - 1);
+        const ix = Math.min(srcCols - 2, Math.floor(sx));
+        const fx = sx - ix;
+        const i00 = iy * srcCols + ix;
+        const h0 = srcGrid[i00] * (1 - fx) + srcGrid[i00 + 1] * fx;
+        const h1 = srcGrid[i00 + srcCols] * (1 - fx) + srcGrid[i00 + srcCols + 1] * fx;
+        const val = h0 * (1 - fy) + h1 * fy;
+        this.heights[r * this.gridCols + c] = isNormalized ? minElev + val * span : val;
+      }
+    }
+    this.dirty = true;
+  }
+
   sampleElevation(wx, wy) {
     const gx = Math.max(0, Math.min(this.gridCols - 1.001, wx / this.gridCell));
     const gy = Math.max(0, Math.min(this.gridRows - 1.001, wy / this.gridCell));

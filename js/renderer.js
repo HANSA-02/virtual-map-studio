@@ -4,9 +4,9 @@
  * dynamic water/coastlines, buildings, zones, boundaries, symbols, and halo typography.
  */
 
-import { drawPointSymbol } from './catalog.js';
-import { t } from './i18n.js';
-import { traceLocalBuildingPath } from './buildingGeometry.js';
+import { drawPointSymbol } from './catalog.js?v=3';
+import { t } from './i18n.js?v=3';
+import { traceLocalBuildingPath } from './buildingGeometry.js?v=3';
 
 const ROAD_HIERARCHY = {
   road_major: 1,
