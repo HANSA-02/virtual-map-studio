@@ -10,7 +10,7 @@ import {
   parseAsciiDem,
   parseVectorText,
   parseOpenTtdSave
-} from './importers.js?v=3';
+} from './importers.js?v=4';
 
 class VirtualMapApp {
   constructor() {

@@ -6,6 +6,7 @@
  */
 
 import { BASE_MAX_WORLD } from './terrain.js?v=3';
+import { Decompress } from './vendor/fzstd.js?v=3';
 
 export function detectExternalFileKind(fileName, bytes = null) {
   const lower = fileName.toLowerCase();
@@ -17,7 +18,7 @@ export function detectExternalFileKind(fileName, bytes = null) {
   if (lower.endsWith('.sav') || lower.endsWith('.scn')) return 'openttd';
   if (bytes && bytes.length >= 4) {
     const tag = String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]);
-    if (tag === 'OTTZ' || tag === 'OTTN' || tag === 'OTTD' || tag === 'OTTX') return 'openttd';
+    if (tag === 'OTTS' || tag === 'OTTZ' || tag === 'OTTN' || tag === 'OTTD' || tag === 'OTTX') return 'openttd';
     if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return 'heightmap_png';
   }
   return 'unknown';
@@ -656,219 +657,520 @@ function convertGeoJsonToImportData(geojson, fileName) {
 }
 
 // ============================================================================
-// 4. OPENTTD SAVEGAME / SCENARIO (.sav / .scn) PARSER (OTTZ / OTTN)
+// 4. OPENTTD SAVEGAME / SCENARIO (.sav / .scn) STREAMING PARSER (OTTS / OTTZ / OTTN)
 // ============================================================================
 
-function readOpenTtdGamma(buf, state) {
-  let b = buf[state.pos++];
-  if ((b & 0x80) === 0) return b;
+function tryReadGamma(buf, pos) {
+  if (pos >= buf.length) return null;
+  const b = buf[pos];
+  if ((b & 0x80) === 0) return { val: b, next: pos + 1 };
   if ((b & 0xc0) === 0x80) {
-    return ((b & 0x3f) << 8) | buf[state.pos++];
+    if (pos + 2 > buf.length) return null;
+    return { val: ((b & 0x3f) << 8) | buf[pos + 1], next: pos + 2 };
   }
   if ((b & 0xe0) === 0xc0) {
-    const b1 = buf[state.pos++];
-    const b2 = buf[state.pos++];
-    return ((b & 0x1f) << 16) | (b1 << 8) | b2;
+    if (pos + 3 > buf.length) return null;
+    return { val: ((b & 0x1f) << 16) | (buf[pos + 1] << 8) | buf[pos + 2], next: pos + 3 };
   }
   if ((b & 0xf0) === 0xe0) {
-    const b1 = buf[state.pos++];
-    const b2 = buf[state.pos++];
-    const b3 = buf[state.pos++];
-    return ((b & 0x0f) << 24) | (b1 << 16) | (b2 << 8) | b3;
+    if (pos + 4 > buf.length) return null;
+    return { val: ((b & 0x0f) << 24) | (buf[pos + 1] << 16) | (buf[pos + 2] << 8) | buf[pos + 3], next: pos + 4 };
   }
-  const b1 = buf[state.pos++];
-  const b2 = buf[state.pos++];
-  const b3 = buf[state.pos++];
-  const b4 = buf[state.pos++];
-  return ((b1 << 24) | (b2 << 16) | (b3 << 8) | b4) >>> 0;
+  if (pos + 5 > buf.length) return null;
+  const v = ((buf[pos + 1] << 24) | (buf[pos + 2] << 16) | (buf[pos + 3] << 8) | buf[pos + 4]) >>> 0;
+  return { val: v, next: pos + 5 };
+}
+
+function createOpenTtdStreamParser() {
+  const GRID = 256;
+  const gridHeight = new Float32Array(GRID * GRID);
+  const gridHasHeight = new Uint8Array(GRID * GRID);
+  const gridFlags = new Uint8Array(GRID * GRID); // bit 0=rail, 1=road, 2=house, 3=station, 4=industry, 5=water
+  let maxTileH = 1;
+
+  let dimX = 0;
+  let dimY = 0;
+  let wmapDone = false;
+  let maphDone = false;
+  let maptDone = false;
+  let finished = false;
+
+  // Streaming state
+  let modeState = 'CHUNK_HDR'; // CHUNK_HDR | SKIP | CAPTURE_MAPS | ARR_REC_HDR | TBL_HDR_LEN | WMAP | MAPH | MAPT
+  let curTag = '';
+  let curArrMode = 0;
+  let remaining = 0;
+  let captureBuf = null;
+  let capturePos = 0;
+  let pending = new Uint8Array(0);
+
+  // Tile streaming cursors
+  let tileBytePos = 0;
+  let tileSlot = 0;
+  let curTileType = 0;
+  let curTileIndex = 0;
+
+  const appendPending = (chunk) => {
+    if (pending.length === 0) return chunk;
+    const merged = new Uint8Array(pending.length + chunk.length);
+    merged.set(pending, 0);
+    merged.set(chunk, pending.length);
+    pending = new Uint8Array(0);
+    return merged;
+  };
+
+  const recordTile = (tileIdx, tType, h) => {
+    if (h > maxTileH) maxTileH = h;
+    const tx = tileIdx % dimX;
+    const ty = (tileIdx / dimX) | 0;
+    const gx = Math.min(GRID - 1, ((tx * GRID) / dimX) | 0);
+    const gy = Math.min(GRID - 1, ((ty * GRID) / dimY) | 0);
+    const gi = gy * GRID + gx;
+
+    if (!gridHasHeight[gi] || h === 0 || tType === 6) {
+      gridHeight[gi] = h;
+      gridHasHeight[gi] = 1;
+    }
+    if (tType === 1) gridFlags[gi] |= 1; // MP_RAILWAY
+    else if (tType === 2) gridFlags[gi] |= 2; // MP_ROAD
+    else if (tType === 3) gridFlags[gi] |= 4; // MP_HOUSE
+    else if (tType === 5) gridFlags[gi] |= 8; // MP_STATION
+    else if (tType === 6) gridFlags[gi] |= 32; // MP_WATER
+    else if (tType === 8) gridFlags[gi] |= 16; // MP_INDUSTRY
+    else if (tType === 9) gridFlags[gi] |= 3; // MP_TUNNELBRIDGE
+  };
+
+  const recordMaphOnly = (tileIdx, h) => {
+    if (h > maxTileH) maxTileH = h;
+    const tx = tileIdx % dimX;
+    const ty = (tileIdx / dimX) | 0;
+    const gx = Math.min(GRID - 1, ((tx * GRID) / dimX) | 0);
+    const gy = Math.min(GRID - 1, ((ty * GRID) / dimY) | 0);
+    const gi = gy * GRID + gx;
+    if (!gridHasHeight[gi] || h === 0) {
+      gridHeight[gi] = h;
+      gridHasHeight[gi] = 1;
+    }
+  };
+
+  const recordMaptOnly = (tileIdx, tType) => {
+    const tx = tileIdx % dimX;
+    const ty = (tileIdx / dimX) | 0;
+    const gx = Math.min(GRID - 1, ((tx * GRID) / dimX) | 0);
+    const gy = Math.min(GRID - 1, ((ty * GRID) / dimY) | 0);
+    const gi = gy * GRID + gx;
+    if (tType === 1) gridFlags[gi] |= 1;
+    else if (tType === 2) gridFlags[gi] |= 2;
+    else if (tType === 3) gridFlags[gi] |= 4;
+    else if (tType === 5) gridFlags[gi] |= 8;
+    else if (tType === 6) gridFlags[gi] |= 32;
+    else if (tType === 8) gridFlags[gi] |= 16;
+    else if (tType === 9) gridFlags[gi] |= 3;
+  };
+
+  const pushChunk = (rawChunk) => {
+    if (finished || !rawChunk || rawChunk.length === 0) return;
+    let buf = appendPending(rawChunk);
+    let pos = 0;
+
+    while (pos < buf.length && !finished) {
+      if (modeState === 'SKIP') {
+        const take = Math.min(remaining, buf.length - pos);
+        pos += take;
+        remaining -= take;
+        if (remaining === 0) {
+          modeState = curArrMode > 0 ? 'ARR_REC_HDR' : 'CHUNK_HDR';
+        }
+        continue;
+      }
+
+      if (modeState === 'CAPTURE_MAPS') {
+        const take = Math.min(remaining, buf.length - pos);
+        const copyLen = Math.min(take, captureBuf.length - capturePos);
+        if (copyLen > 0) {
+          captureBuf.set(buf.subarray(pos, pos + copyLen), capturePos);
+          capturePos += copyLen;
+        }
+        pos += take;
+        remaining -= take;
+        if (remaining === 0) {
+          if (capturePos >= 8) {
+            const cdv = new DataView(captureBuf.buffer);
+            dimX = cdv.getUint32(0, false);
+            dimY = cdv.getUint32(4, false);
+          }
+          modeState = curArrMode > 0 ? 'ARR_REC_HDR' : 'CHUNK_HDR';
+        }
+        continue;
+      }
+
+      if (modeState === 'WMAP') {
+        const totalTiles = dimX * dimY;
+        const tileSectionEnd = totalTiles * 8;
+        const avail = Math.min(remaining, buf.length - pos);
+        const endPos = pos + avail;
+
+        while (pos < endPos && tileBytePos < tileSectionEnd) {
+          if (tileSlot === 0 && pos + 8 <= endPos) {
+            const tType = buf[pos] >> 4;
+            const h = buf[pos + 1];
+            recordTile(curTileIndex, tType, h);
+            curTileIndex++;
+            pos += 8;
+            tileBytePos += 8;
+            remaining -= 8;
+          } else {
+            const b = buf[pos++];
+            remaining--;
+            if (tileSlot === 0) curTileType = b >> 4;
+            else if (tileSlot === 1) recordTile(curTileIndex, curTileType, b);
+            tileSlot++;
+            tileBytePos++;
+            if (tileSlot === 8) {
+              tileSlot = 0;
+              curTileIndex++;
+            }
+          }
+        }
+
+        if (tileBytePos >= tileSectionEnd) {
+          wmapDone = true;
+          finished = true;
+          break;
+        }
+
+        if (remaining > 0 && pos < endPos) {
+          const skipRem = Math.min(remaining, endPos - pos);
+          pos += skipRem;
+          remaining -= skipRem;
+        }
+        if (remaining === 0) {
+          wmapDone = true;
+          finished = true;
+          break;
+        }
+        continue;
+      }
+
+      if (modeState === 'MAPH' || modeState === 'MAPT') {
+        const totalTiles = dimX * dimY;
+        const isH = modeState === 'MAPH';
+        const avail = Math.min(remaining, buf.length - pos);
+        const endPos = pos + avail;
+        while (pos < endPos && curTileIndex < totalTiles) {
+          const b = buf[pos++];
+          remaining--;
+          if (isH) recordMaphOnly(curTileIndex, b);
+          else recordMaptOnly(curTileIndex, b >> 4);
+          curTileIndex++;
+        }
+        if (remaining > 0 && pos < endPos) {
+          const skipRem = Math.min(remaining, endPos - pos);
+          pos += skipRem;
+          remaining -= skipRem;
+        }
+        if (remaining === 0) {
+          if (isH) maphDone = true;
+          else maptDone = true;
+          if (maphDone && maptDone) {
+            finished = true;
+            break;
+          }
+          modeState = 'CHUNK_HDR';
+        }
+        continue;
+      }
+
+      if (modeState === 'TBL_HDR_LEN') {
+        const g = tryReadGamma(buf, pos);
+        if (!g) break;
+        pos = g.next;
+        if (g.val > 1) {
+          remaining = g.val - 1;
+          modeState = 'SKIP';
+        } else {
+          modeState = 'ARR_REC_HDR';
+        }
+        continue;
+      }
+
+      if (modeState === 'ARR_REC_HDR') {
+        const g = tryReadGamma(buf, pos);
+        if (!g) break;
+        if (g.val === 0) {
+          pos = g.next;
+          curArrMode = 0;
+          modeState = 'CHUNK_HDR';
+          continue;
+        }
+        let recPos = g.next;
+        if (curArrMode === 2 || curArrMode === 4) {
+          const idxG = tryReadGamma(buf, recPos);
+          if (!idxG) break;
+          recPos = idxG.next;
+        }
+        pos = recPos;
+        const bodyLen = Math.max(0, g.val - 1);
+        if (bodyLen === 0) continue;
+        remaining = bodyLen;
+        if (curTag === 'MAPS' && dimX === 0 && bodyLen >= 8) {
+          captureBuf = new Uint8Array(8);
+          capturePos = 0;
+          modeState = 'CAPTURE_MAPS';
+        } else {
+          modeState = 'SKIP';
+        }
+        continue;
+      }
+
+      // CHUNK_HDR
+      if (pos + 4 > buf.length) break;
+      const tag = String.fromCharCode(buf[pos], buf[pos + 1], buf[pos + 2], buf[pos + 3]);
+      if (tag === '\0\0\0\0') {
+        finished = true;
+        break;
+      }
+      if (pos + 5 > buf.length) break;
+      const m = buf[pos + 4];
+      const mode = m & 0x0f;
+
+      if (mode === 0) {
+        if (pos + 8 > buf.length) break;
+        const sz = ((m >> 4) << 24) | (buf[pos + 5] << 16) | (buf[pos + 6] << 8) | buf[pos + 7];
+        pos += 8;
+        curTag = tag;
+        curArrMode = 0;
+        remaining = sz;
+
+        if (tag === 'MAPS' && sz >= 8) {
+          captureBuf = new Uint8Array(8);
+          capturePos = 0;
+          modeState = 'CAPTURE_MAPS';
+        } else if (tag === 'WMAP' && dimX > 0 && dimY > 0) {
+          tileBytePos = 0;
+          tileSlot = 0;
+          curTileIndex = 0;
+          modeState = 'WMAP';
+        } else if (tag === 'MAPH' && dimX > 0 && dimY > 0) {
+          curTileIndex = 0;
+          modeState = 'MAPH';
+        } else if (tag === 'MAPT' && dimX > 0 && dimY > 0) {
+          curTileIndex = 0;
+          modeState = 'MAPT';
+        } else {
+          modeState = sz > 0 ? 'SKIP' : 'CHUNK_HDR';
+        }
+      } else if (mode === 1 || mode === 2) {
+        pos += 5;
+        curTag = tag;
+        curArrMode = mode;
+        modeState = 'ARR_REC_HDR';
+      } else if (mode === 3 || mode === 4) {
+        pos += 5;
+        curTag = tag;
+        curArrMode = mode;
+        modeState = 'TBL_HDR_LEN';
+      } else {
+        finished = true;
+        break;
+      }
+    }
+
+    if (pos < buf.length && !finished) {
+      pending = buf.slice(pos);
+    }
+  };
+
+  return {
+    pushChunk,
+    isFinished: () => finished,
+    getResult: () => ({ dimX, dimY, wmapDone, maphDone, maptDone, gridHeight, gridFlags, maxTileH, GRID })
+  };
+}
+
+function traceOpenTtdLines(gridFlags, mask, GRID, worldW, worldH, lineType, nextId) {
+  const visited = new Uint8Array(GRID * GRID);
+  const lines = [];
+  const dirs = [
+    [1, 0],
+    [0, 1],
+    [1, 1],
+    [-1, 1],
+    [-1, 0],
+    [0, -1],
+    [-1, -1],
+    [1, -1]
+  ];
+
+  const toWorld = (gx, gy) => ({
+    x: Math.round((gx / (GRID - 1)) * worldW),
+    y: Math.round((gy / (GRID - 1)) * worldH)
+  });
+
+  for (let y = 0; y < GRID; y++) {
+    for (let x = 0; x < GRID; x++) {
+      const idx = y * GRID + x;
+      if (visited[idx] || (gridFlags[idx] & mask) === 0) continue;
+
+      const pts = [toWorld(x, y)];
+      visited[idx] = 1;
+      let cx = x;
+      let cy = y;
+
+      while (pts.length < 80) {
+        let found = null;
+        for (const [dx, dy] of dirs) {
+          const nx = cx + dx;
+          const ny = cy + dy;
+          if (nx < 0 || nx >= GRID || ny < 0 || ny >= GRID) continue;
+          const ni = ny * GRID + nx;
+          if (!visited[ni] && (gridFlags[ni] & mask) !== 0) {
+            found = [nx, ny, ni];
+            break;
+          }
+        }
+        if (!found) break;
+        visited[found[2]] = 1;
+        cx = found[0];
+        cy = found[1];
+        pts.push(toWorld(cx, cy));
+      }
+
+      if (pts.length >= 2) {
+        // Simplify intermediate collinear points
+        const simplified = [pts[0]];
+        for (let i = 1; i < pts.length - 1; i += 2) {
+          simplified.push(pts[i]);
+        }
+        simplified.push(pts[pts.length - 1]);
+        lines.push({
+          id: nextId(),
+          kind: 'line',
+          type: lineType,
+          points: simplified,
+          props: { smooth: true }
+        });
+        if (lines.length >= 260) return lines;
+      }
+    }
+  }
+  return lines;
 }
 
 export async function parseOpenTtdSave(uint8) {
   if (uint8.length < 16) throw new Error('OPENTTD_INVALID');
   const magic = String.fromCharCode(uint8[0], uint8[1], uint8[2], uint8[3]);
+  const parser = createOpenTtdStreamParser();
 
-  let decompressed;
-  if (magic === 'OTTZ') {
-    decompressed = await inflateZlibBytes(uint8.subarray(8));
+  if (magic === 'OTTS') {
+    const dec = new Decompress((chunk) => {
+      if (!parser.isFinished()) parser.pushChunk(chunk);
+    });
+    const compressed = uint8.subarray(8);
+    const sliceSize = 1024 * 1024;
+    for (let i = 0; i < compressed.length; i += sliceSize) {
+      if (parser.isFinished()) break;
+      const end = Math.min(compressed.length, i + sliceSize);
+      dec.push(compressed.subarray(i, end), end === compressed.length);
+    }
+  } else if (magic === 'OTTZ') {
+    const decompressed = await inflateZlibBytes(uint8.subarray(8));
+    parser.pushChunk(decompressed);
   } else if (magic === 'OTTN') {
-    decompressed = uint8.subarray(8);
+    parser.pushChunk(uint8.subarray(8));
   } else if (magic === 'OTTX' || magic === 'OTTD') {
     throw new Error('OPENTTD_UNSUPPORTED_COMP');
   } else {
     throw new Error('OPENTTD_INVALID');
   }
 
-  let dimX = 0;
-  let dimY = 0;
-  let maph = null;
-  let mapt = null;
-
-  const st = { pos: 0 };
-  const len = decompressed.length;
-
-  while (st.pos + 5 <= len) {
-    const tag = String.fromCharCode(
-      decompressed[st.pos],
-      decompressed[st.pos + 1],
-      decompressed[st.pos + 2],
-      decompressed[st.pos + 3]
-    );
-    st.pos += 4;
-    if (tag === '\0\0\0\0') break;
-
-    const m = decompressed[st.pos++];
-    const mode = m & 0x0f;
-
-    if (mode === 0) {
-      // CH_RIFF
-      const sz = ((m >> 4) << 24) | (decompressed[st.pos] << 16) | (decompressed[st.pos + 1] << 8) | decompressed[st.pos + 2];
-      st.pos += 3;
-      const chunkData = decompressed.subarray(st.pos, st.pos + sz);
-      if (tag === 'MAPS' && chunkData.length >= 8) {
-        const cdv = new DataView(chunkData.buffer, chunkData.byteOffset, chunkData.byteLength);
-        dimX = cdv.getUint32(0, false);
-        dimY = cdv.getUint32(4, false);
-      } else if (tag === 'MAPH') {
-        maph = chunkData;
-      } else if (tag === 'MAPT') {
-        mapt = chunkData;
-      }
-      st.pos += sz;
-    } else if (mode === 1 || mode === 2) {
-      // CH_ARRAY / CH_SPARSE_ARRAY
-      while (st.pos < len) {
-        const recLen = readOpenTtdGamma(decompressed, st);
-        if (recLen === 0) break;
-        if (mode === 2) readOpenTtdGamma(decompressed, st); // sparse index
-        st.pos += Math.max(0, recLen - 1);
-      }
-    } else if (mode === 3 || mode === 4) {
-      // CH_TABLE / CH_SPARSE_TABLE (OpenTTD 12+)
-      const hdrLen = readOpenTtdGamma(decompressed, st);
-      if (hdrLen > 0) st.pos += hdrLen - 1;
-      let firstRec = null;
-      while (st.pos < len) {
-        const recLen = readOpenTtdGamma(decompressed, st);
-        if (recLen === 0) break;
-        if (mode === 4) readOpenTtdGamma(decompressed, st);
-        const bodyLen = Math.max(0, recLen - 1);
-        if (!firstRec && tag === 'MAPS' && bodyLen >= 8) {
-          firstRec = decompressed.subarray(st.pos, st.pos + bodyLen);
-        }
-        st.pos += bodyLen;
-      }
-      if (tag === 'MAPS' && firstRec) {
-        const cdv = new DataView(firstRec.buffer, firstRec.byteOffset, firstRec.byteLength);
-        dimX = cdv.getUint32(0, false);
-        dimY = cdv.getUint32(4, false);
-      }
-    } else {
-      break;
-    }
-  }
-
-  if (!dimX || !dimY || !maph || maph.length < dimX * dimY) {
+  const res = parser.getResult();
+  const { dimX, dimY, wmapDone, maphDone, gridHeight, gridFlags, maxTileH, GRID } = res;
+  if (!dimX || !dimY || (!wmapDone && !maphDone)) {
     throw new Error('OPENTTD_NO_MAP');
   }
 
-  const tileCount = dimX * dimY;
-  const cols = Math.min(dimX, 256);
-  const rows = Math.min(dimY, 256);
-  const elevGrid = new Float32Array(cols * rows);
-
-  let maxTileH = 1;
-  for (let i = 0; i < tileCount; i++) {
-    if (maph[i] > maxTileH) maxTileH = maph[i];
-  }
-  const heightStep = maxTileH > 20 ? 12 : 18;
-
-  for (let r = 0; r < rows; r++) {
-    const ty = Math.min(dimY - 1, Math.round((r / Math.max(1, rows - 1)) * (dimY - 1)));
-    for (let c = 0; c < cols; c++) {
-      const tx = Math.min(dimX - 1, Math.round((c / Math.max(1, cols - 1)) * (dimX - 1)));
-      const tIdx = ty * dimX + tx;
-      const h = maph[tIdx];
-      const tType = mapt ? mapt[tIdx] >> 4 : 0;
-      if (h === 0 || tType === 6) {
-        elevGrid[r * cols + c] = -12; // sea / water tile
-      } else {
-        elevGrid[r * cols + c] = h * heightStep;
-      }
-    }
+  const elevGrid = new Float32Array(GRID * GRID);
+  const heightStep = maxTileH > 20 ? 10 : 16;
+  for (let i = 0; i < GRID * GRID; i++) {
+    const h = gridHeight[i];
+    const isWater = (gridFlags[i] & 32) !== 0;
+    elevGrid[i] = h === 0 || isWater ? -12 : h * heightStep;
   }
 
-  // Sample representative city houses, industries, roads/railways from MAPT
-  const widthKm = +(dimX * 0.05).toFixed(1);
-  const heightKm = +(dimY * 0.05).toFixed(1);
+  // 1 OpenTTD tile ~= 25m -> 256=6.4km, 512=12.8km, 4096=102.4km
+  const widthKm = Math.min(500, Math.max(1, +(dimX * 0.025).toFixed(1)));
+  const heightKm = Math.min(500, Math.max(1, +(dimY * 0.025).toFixed(1)));
   const pxPerKm = BASE_MAX_WORLD / Math.max(widthKm, heightKm);
   const worldW = Math.max(200, Math.round(widthKm * pxPerKm));
   const worldH = Math.max(200, Math.round(heightKm * pxPerKm));
 
   const extractedFeatures = [];
   let seq = 1;
-  if (mapt && mapt.length >= tileCount) {
-    const stride = Math.max(1, Math.floor(Math.max(dimX, dimY) / 128));
-    const maxHouses = 350;
-    const maxOther = 160;
-    let houses = 0;
-    let others = 0;
+  const nextId = () => `ottd_${seq++}`;
 
-    for (let ty = 0; ty < dimY; ty += stride) {
-      for (let tx = 0; tx < dimX; tx += stride) {
-        const tType = mapt[ty * dimX + tx] >> 4;
-        const wx = Math.round((tx / Math.max(1, dimX - 1)) * worldW);
-        const wy = Math.round((ty / Math.max(1, dimY - 1)) * worldH);
+  // Extract Roads & Railways
+  extractedFeatures.push(...traceOpenTtdLines(gridFlags, 2, GRID, worldW, worldH, 'road_major', nextId));
+  extractedFeatures.push(...traceOpenTtdLines(gridFlags, 1, GRID, worldW, worldH, 'rail_double', nextId));
 
-        if (tType === 3 && houses < maxHouses) {
-          // MP_HOUSE -> realistic building footprint
-          const tilePx = Math.max(8, Math.round((worldW / dimX) * stride * 0.85));
-          extractedFeatures.push({
-            id: `ottd_${seq++}`,
-            kind: 'building',
-            type: 'building',
-            x: wx,
-            y: wy,
-            w: tilePx,
-            h: Math.max(7, Math.round(tilePx * 0.72)),
-            props: { shape: 'rect', rotation: 0, label: '' }
-          });
-          houses++;
-        } else if (tType === 5 && others < maxOther) {
-          // MP_STATION -> station marker
-          extractedFeatures.push({
-            id: `ottd_${seq++}`,
-            kind: 'point',
-            type: 'sym_station',
-            x: wx,
-            y: wy,
-            props: { label: '', color: '#0052A4', stationStyle: 'rect', rotation: 0 }
-          });
-          others++;
-        } else if (tType === 8 && others < maxOther) {
-          // MP_INDUSTRY -> factory marker
-          extractedFeatures.push({
-            id: `ottd_${seq++}`,
-            kind: 'point',
-            type: 'sym_factory',
-            x: wx,
-            y: wy,
-            props: { label: '' }
-          });
-          others++;
-        }
+  // Extract Buildings, Stations, Industries
+  const stride = Math.max(1, Math.floor(GRID / 128));
+  let houses = 0;
+  let stations = 0;
+  let industries = 0;
+
+  for (let gy = 0; gy < GRID; gy += stride) {
+    for (let gx = 0; gx < GRID; gx += stride) {
+      const fl = gridFlags[gy * GRID + gx];
+      const wx = Math.round((gx / (GRID - 1)) * worldW);
+      const wy = Math.round((gy / (GRID - 1)) * worldH);
+
+      if ((fl & 4) !== 0 && houses < 320) {
+        const bSize = Math.max(8, Math.round((worldW / GRID) * stride * 0.9));
+        extractedFeatures.push({
+          id: nextId(),
+          kind: 'building',
+          type: 'building',
+          x: wx,
+          y: wy,
+          w: bSize,
+          h: Math.max(7, Math.round(bSize * 0.75)),
+          props: { shape: 'rect', rotation: 0, label: '' }
+        });
+        houses++;
+      } else if ((fl & 8) !== 0 && stations < 120) {
+        extractedFeatures.push({
+          id: nextId(),
+          kind: 'point',
+          type: 'sym_station',
+          x: wx,
+          y: wy,
+          props: { label: '', color: '#0052A4', stationStyle: 'rect', rotation: 0 }
+        });
+        stations++;
+      } else if ((fl & 16) !== 0 && industries < 120) {
+        extractedFeatures.push({
+          id: nextId(),
+          kind: 'point',
+          type: 'sym_factory',
+          x: wx,
+          y: wy,
+          props: { label: '' }
+        });
+        industries++;
       }
     }
   }
 
   return {
     kind: 'openttd',
-    label: `OpenTTD (${dimX}×${dimY}, ${magic})`,
-    cols,
-    rows,
+    label: `OpenTTD (${dimX}×${dimY}, ${magic}) · ${extractedFeatures.length}개 요소`,
+    cols: GRID,
+    rows: GRID,
     elevGrid,
     features: extractedFeatures,
-    suggestedWidthKm: Math.min(500, Math.max(1, widthKm)),
-    suggestedHeightKm: Math.min(500, Math.max(1, heightKm)),
+    suggestedWidthKm: widthKm,
+    suggestedHeightKm: heightKm,
     suggestedSeaLevel: 0
   };
 }
