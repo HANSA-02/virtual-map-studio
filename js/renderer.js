@@ -6,6 +6,7 @@
 
 import { drawPointSymbol } from './catalog.js';
 import { t } from './i18n.js';
+import { traceLocalBuildingPath } from './buildingGeometry.js';
 
 const ROAD_HIERARCHY = {
   road_major: 1,
@@ -288,9 +289,11 @@ export function renderMapScene(ctx, state, viewportInfo) {
 
   // 10. Interactive Editor Overlays (selection, rubber-band drawing, brush ring)
   if (!isExport) {
-    if (selectedId) {
-      const sel = features.find((f) => f.id === selectedId);
-      if (sel) drawSelectionHighlight(ctx, sel, zoom);
+    const selList = state.selectedIds?.length ? state.selectedIds : selectedId ? [selectedId] : [];
+    const showHandles = selList.length === 1;
+    for (const id of selList) {
+      const sel = features.find((f) => f.id === id);
+      if (sel) drawSelectionHighlight(ctx, sel, zoom, showHandles);
     }
 
     if (activeDraw) {
@@ -749,13 +752,12 @@ function drawBuildingFeature(ctx, f) {
   ctx.save();
   ctx.translate(f.x, f.y);
   if (f.props?.rotation) ctx.rotate((Number(f.props.rotation) * Math.PI) / 180);
-  const w = f.w || 26;
-  const h = f.h || 14;
+  traceLocalBuildingPath(ctx, f);
   ctx.fillStyle = '#4f5a69';
   ctx.strokeStyle = '#2c3440';
   ctx.lineWidth = 0.9;
-  ctx.fillRect(-w / 2, -h / 2, w, h);
-  ctx.strokeRect(-w / 2, -h / 2, w, h);
+  ctx.fill('evenodd');
+  ctx.stroke();
   ctx.restore();
 
   if (f.props?.label) {
@@ -1198,7 +1200,7 @@ export function getBuildingRotateHandle(f, zoom = 1) {
   };
 }
 
-function drawSelectionHighlight(ctx, f, zoom) {
+function drawSelectionHighlight(ctx, f, zoom, showHandles = true) {
   ctx.save();
   ctx.strokeStyle = '#dd732c';
   ctx.lineWidth = 2 / zoom;
@@ -1216,30 +1218,32 @@ function drawSelectionHighlight(ctx, f, zoom) {
     if (f.props?.rotation) ctx.rotate((Number(f.props.rotation) * Math.PI) / 180);
     ctx.strokeRect(-hw, -hh, hw * 2, hh * 2);
 
-    // Stem to rotation handle
-    ctx.setLineDash([]);
-    ctx.beginPath();
-    ctx.moveTo(0, -hh);
-    ctx.lineTo(0, -hh - stemLen);
-    ctx.strokeStyle = '#dd732c';
-    ctx.lineWidth = 1.6 / zoom;
-    ctx.stroke();
+    if (showHandles) {
+      // Stem to rotation handle
+      ctx.setLineDash([]);
+      ctx.beginPath();
+      ctx.moveTo(0, -hh);
+      ctx.lineTo(0, -hh - stemLen);
+      ctx.strokeStyle = '#dd732c';
+      ctx.lineWidth = 1.6 / zoom;
+      ctx.stroke();
 
-    // Circular rotation handle
-    ctx.beginPath();
-    ctx.arc(0, -hh - stemLen, 6.5 / zoom, 0, Math.PI * 2);
-    ctx.fillStyle = '#ffffff';
-    ctx.fill();
-    ctx.strokeStyle = '#dd732c';
-    ctx.lineWidth = 2 / zoom;
-    ctx.stroke();
+      // Circular rotation handle
+      ctx.beginPath();
+      ctx.arc(0, -hh - stemLen, 6.5 / zoom, 0, Math.PI * 2);
+      ctx.fillStyle = '#ffffff';
+      ctx.fill();
+      ctx.strokeStyle = '#dd732c';
+      ctx.lineWidth = 2 / zoom;
+      ctx.stroke();
 
-    // Tiny rotation arc inside handle
-    ctx.beginPath();
-    ctx.arc(0, -hh - stemLen, 3 / zoom, -Math.PI * 0.7, Math.PI * 0.6);
-    ctx.strokeStyle = '#dd732c';
-    ctx.lineWidth = 1.3 / zoom;
-    ctx.stroke();
+      // Tiny rotation arc inside handle
+      ctx.beginPath();
+      ctx.arc(0, -hh - stemLen, 3 / zoom, -Math.PI * 0.7, Math.PI * 0.6);
+      ctx.strokeStyle = '#dd732c';
+      ctx.lineWidth = 1.3 / zoom;
+      ctx.stroke();
+    }
     ctx.restore();
   } else if (f.points && f.points.length >= 2) {
     ctx.beginPath();
@@ -1267,15 +1271,23 @@ function drawSelectionHighlight(ctx, f, zoom) {
 function drawActivePreview(ctx, activeDraw, hoverWorld, zoom) {
   ctx.save();
   if (activeDraw.mode === 'building' && activeDraw.start && hoverWorld) {
-    const x = Math.min(activeDraw.start.x, hoverWorld.x);
-    const y = Math.min(activeDraw.start.y, hoverWorld.y);
-    const w = Math.max(8, Math.abs(hoverWorld.x - activeDraw.start.x));
-    const h = Math.max(8, Math.abs(hoverWorld.y - activeDraw.start.y));
+    const cx = (activeDraw.start.x + hoverWorld.x) / 2;
+    const cy = (activeDraw.start.y + hoverWorld.y) / 2;
+    const rawW = Math.max(10, Math.abs(hoverWorld.x - activeDraw.start.x));
+    const rawH = Math.max(10, Math.abs(hoverWorld.y - activeDraw.start.y));
+    const shape = activeDraw.shape || 'rect';
+    const side = shape === 'circle' ? Math.max(rawW, rawH) : rawW;
+    const hSide = shape === 'circle' ? side : rawH;
+    const temp = { x: cx, y: cy, w: side, h: hSide, props: { shape, rotation: activeDraw.rotation || 0 } };
+
+    ctx.translate(cx, cy);
+    if (temp.props.rotation) ctx.rotate((Number(temp.props.rotation) * Math.PI) / 180);
+    traceLocalBuildingPath(ctx, temp);
     ctx.fillStyle = 'rgba(79, 90, 105, 0.55)';
     ctx.strokeStyle = '#dd732c';
     ctx.lineWidth = 1.5 / zoom;
-    ctx.fillRect(x, y, w, h);
-    ctx.strokeRect(x, y, w, h);
+    ctx.fill('evenodd');
+    ctx.stroke();
     ctx.restore();
     return;
   }

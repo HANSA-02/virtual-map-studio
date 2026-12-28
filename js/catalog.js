@@ -59,8 +59,8 @@ export const SYMBOL_CATALOG = [
     category: 'basic',
     origin: '기본 도구',
     drawMode: 'building',
-    defaultProps: { label: '', rotation: 0 },
-    description: '클릭하거나 드래그하여 아파트·학교·상가 등 건축물 평면을 배치합니다. 드래그하면 사각형 건물이 생성되며, 회전 각도를 조절해 도로와 나란히 정렬할 수 있습니다.'
+    defaultProps: { label: '', shape: 'rect', rotation: 0 },
+    description: '사각형·원형·타원형·ㄱ자·ㄷ자·십자·ㅁ자 중정형 건물을 배치합니다. 건물들을 겹쳐 배치하거나 Shift+클릭으로 여러 개 선택해 하나로 병합할 수도 있습니다.'
   },
   {
     id: 'zone_urban',
@@ -765,9 +765,20 @@ export function drawSymbolThumbnail(ctx, symbolId, width, height) {
 
   if (sym.drawMode === 'building') {
     ctx.fillStyle = '#4b5563';
-    ctx.fillRect(cx - 10, cy - 7, 12, 6);
-    ctx.fillRect(cx + 3, cy - 5, 8, 12);
-    ctx.fillRect(cx - 9, cy + 2, 9, 6);
+    // Rect + L-shape + Circle preview
+    ctx.fillRect(cx - 11, cy - 8, 10, 6);
+    ctx.beginPath();
+    ctx.moveTo(cx + 2, cy - 8);
+    ctx.lineTo(cx + 6, cy - 8);
+    ctx.lineTo(cx + 6, cy - 2);
+    ctx.lineTo(cx + 11, cy - 2);
+    ctx.lineTo(cx + 11, cy + 2);
+    ctx.lineTo(cx + 2, cy + 2);
+    ctx.closePath();
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(cx - 5, cy + 5, 4.5, 0, Math.PI * 2);
+    ctx.fill();
     ctx.restore();
     return;
   }

@@ -3,6 +3,7 @@ import { TerrainEngine } from './terrain.js';
 import { renderMapScene, computeScaleBarInfo, flattenCurvePoints, getBuildingRotateHandle } from './renderer.js';
 import { buildSampleMap } from './sampleMap.js';
 import { getLang, setLang, t, getSymbolText } from './i18n.js';
+import { BUILDING_SHAPES, findOverlappingBuildingCluster, mergeBuildings, isPointInBuilding } from './buildingGeometry.js';
 
 class VirtualMapApp {
   constructor() {
@@ -25,6 +26,7 @@ class VirtualMapApp {
     this.activeCategory = 'all';
     this.activeTool = 'road_national'; // 'select' | 'pan' | 'eraser' | 'terrain-up' | 'terrain-down' | <symbolId>
     this.selectedId = null;
+    this.selectedIds = [];
     this.activeDraw = null;
     this.hoverWorld = null;
     this.hoverSnap = null;
@@ -134,6 +136,7 @@ class VirtualMapApp {
       this.pushHistory();
       this.cancelActiveDraw();
       this.selectedId = null;
+      this.selectedIds = [];
       this.features = [];
       this.terrain.clearFlat(5);
       this._updateTerrainReadout();
@@ -145,6 +148,7 @@ class VirtualMapApp {
       this.pushHistory();
       this.cancelActiveDraw();
       this.selectedId = null;
+      this.selectedIds = [];
       this.terrain.resizeDimensions(12, 9, false);
       this.features = buildSampleMap(this.terrain);
       document.getElementById('select-contour-interval').value = String(this.terrain.contourInterval);
@@ -467,6 +471,43 @@ class VirtualMapApp {
     const body = this.dom.descBody;
     body.innerHTML = '';
 
+    // 0. Multi-selection inspector (e.g. Shift+Click multiple buildings to merge)
+    if (this.selectedIds.length >= 2) {
+      const selectedList = this.selectedIds
+        .map((id) => this.features.find((f) => f.id === id))
+        .filter(Boolean);
+      const selectedBuildings = selectedList.filter((f) => f.kind === 'building');
+
+      this.dom.activeToolBadge.textContent = t('badgeEdit');
+      const card = document.createElement('div');
+      card.className = 'desc-card';
+      card.innerHTML = `
+        <div class="desc-name">${t('multiBuildingTitle', { n: selectedList.length })}</div>
+        <p class="desc-text">${t('multiBuildingDesc')}</p>
+      `;
+
+      const actions = document.createElement('div');
+      actions.className = 'prop-actions';
+
+      if (selectedBuildings.length >= 2) {
+        const mergeBtn = document.createElement('button');
+        mergeBtn.className = 'prop-btn';
+        mergeBtn.textContent = t('mergeSelected', { n: selectedBuildings.length });
+        mergeBtn.addEventListener('click', () => this.mergeBuildingList(selectedBuildings));
+        actions.appendChild(mergeBtn);
+      }
+
+      const delBtn = document.createElement('button');
+      delBtn.className = 'prop-btn danger';
+      delBtn.textContent = t('deleteSelectedMulti', { n: selectedList.length });
+      delBtn.addEventListener('click', () => this.deleteSelected());
+      actions.appendChild(delBtn);
+
+      card.appendChild(actions);
+      body.appendChild(card);
+      return;
+    }
+
     const selectedFeature = this.selectedId ? this.features.find((f) => f.id === this.selectedId) : null;
 
     // 1. If a map feature is currently selected, show its property editor!
@@ -491,11 +532,16 @@ class VirtualMapApp {
       pctx.scale(2, 2);
       drawSymbolThumbnail(pctx, selectedFeature.type, 38, 32);
 
-      const form = this._buildPropertyForm(selectedFeature.type, selectedFeature.props || {}, (key, val) => {
-        if (!selectedFeature.props) selectedFeature.props = {};
-        selectedFeature.props[key] = val;
-        this.render();
-      });
+      const form = this._buildPropertyForm(
+        selectedFeature.type,
+        selectedFeature.props || {},
+        (key, val) => {
+          if (!selectedFeature.props) selectedFeature.props = {};
+          selectedFeature.props[key] = val;
+          this.render();
+        },
+        selectedFeature
+      );
 
       const actions = document.createElement('div');
       actions.className = 'prop-actions';
@@ -522,9 +568,21 @@ class VirtualMapApp {
       }
 
       if (selectedFeature.kind === 'building') {
+        const cluster = findOverlappingBuildingCluster(selectedFeature, this.features);
+        if (cluster.length >= 2) {
+          const mergeOverlapBtn = document.createElement('button');
+          mergeOverlapBtn.className = 'prop-btn';
+          mergeOverlapBtn.textContent = t('mergeOverlapping', { n: cluster.length });
+          mergeOverlapBtn.addEventListener('click', () => this.mergeBuildingList(cluster));
+          const mergeRow = document.createElement('div');
+          mergeRow.className = 'prop-actions';
+          mergeRow.appendChild(mergeOverlapBtn);
+          card.appendChild(mergeRow);
+        }
+
         const tip = document.createElement('p');
         tip.className = 'desc-text';
-        tip.textContent = t('buildingRotTip');
+        tip.textContent = `${t('buildingRotTip')} ${t('buildingMergeTip')}`;
         card.appendChild(tip);
       }
 
@@ -758,7 +816,7 @@ class VirtualMapApp {
     return row;
   }
 
-  _buildPropertyForm(typeId, props, onChange) {
+  _buildPropertyForm(typeId, props, onChange, selectedFeature = null) {
     const sym = SYMBOL_MAP[typeId];
     const form = document.createElement('div');
     form.className = 'prop-form';
@@ -906,7 +964,49 @@ class VirtualMapApp {
       addNumberRow(t('propRotation'), 'rotation', -180, 180, 5);
     }
 
-    if (sym?.drawMode === 'building' || typeId === 'sym_bridge' || typeId === 'sym_dam') {
+    if (sym?.drawMode === 'building') {
+      if (props.shape !== 'merged') {
+        const shapeRow = document.createElement('div');
+        shapeRow.className = 'prop-row';
+        shapeRow.innerHTML = `<label>${t('propBuildingShape')}</label>`;
+        const sel = document.createElement('select');
+        BUILDING_SHAPES.forEach((sh) => {
+          const opt = document.createElement('option');
+          opt.value = sh;
+          opt.textContent = t(`bShape_${sh}`);
+          if ((props.shape || 'rect') === sh) opt.selected = true;
+          sel.appendChild(opt);
+        });
+        sel.addEventListener('change', (e) => onChange('shape', e.target.value));
+        shapeRow.appendChild(sel);
+        form.appendChild(shapeRow);
+
+        if (selectedFeature) {
+          const addDimRow = (lbl, dimKey) => {
+            const row = document.createElement('div');
+            row.className = 'prop-row';
+            row.innerHTML = `<label>${lbl}</label>`;
+            const inp = document.createElement('input');
+            inp.type = 'number';
+            inp.min = '8';
+            inp.max = '600';
+            inp.step = '2';
+            inp.value = String(selectedFeature[dimKey] || 26);
+            inp.addEventListener('input', (e) => {
+              selectedFeature[dimKey] = Math.max(8, Number(e.target.value) || 8);
+              this.render();
+            });
+            row.appendChild(inp);
+            form.appendChild(row);
+          };
+          addDimRow(t('propWidth'), 'w');
+          addDimRow(t('propHeight'), 'h');
+        }
+      }
+      addNumberRow(t('propRotation'), 'rotation', -180, 180, 5);
+    }
+
+    if (typeId === 'sym_bridge' || typeId === 'sym_dam') {
       addNumberRow(t('propRotation'), 'rotation', -180, 180, 5);
     }
 
@@ -1140,6 +1240,7 @@ class VirtualMapApp {
     this.features = JSON.parse(JSON.stringify(snap.features));
     this.terrain.restoreState(snap.terrainState);
     this.selectedId = null;
+    this.selectedIds = [];
     this.cancelActiveDraw();
     this._updateTerrainReadout();
     this._updateMapSizeUI();
@@ -1269,7 +1370,38 @@ class VirtualMapApp {
       }
 
       const hit = this._hitTestFeature(wpt.x, wpt.y);
+      if (e.shiftKey && hit && hit.kind === 'building') {
+        // Multi-select buildings with Shift+Click
+        if (this.selectedId && !this.selectedIds.includes(this.selectedId)) {
+          const cur = this.features.find((f) => f.id === this.selectedId);
+          if (cur && cur.kind === 'building') this.selectedIds.push(this.selectedId);
+        }
+        if (this.selectedIds.includes(hit.id)) {
+          this.selectedIds = this.selectedIds.filter((id) => id !== hit.id);
+        } else {
+          this.selectedIds.push(hit.id);
+        }
+        this.selectedId = this.selectedIds[this.selectedIds.length - 1] || null;
+        this._updateDescriptionPanel();
+        this.render();
+        return;
+      }
+
+      if (hit && this.selectedIds.includes(hit.id) && this.selectedIds.length >= 2) {
+        this.pushHistory();
+        const group = this.selectedIds.map((id) => this.features.find((f) => f.id === id)).filter(Boolean);
+        this.dragState = {
+          type: 'move-group',
+          features: group,
+          lastX: wpt.x,
+          lastY: wpt.y
+        };
+        this.render();
+        return;
+      }
+
       this.selectedId = hit ? hit.id : null;
+      this.selectedIds = hit ? [hit.id] : [];
       this._updateDescriptionPanel();
       if (hit) {
         this.pushHistory();
@@ -1316,6 +1448,7 @@ class VirtualMapApp {
       };
       this.features.push(feat);
       this.selectedId = feat.id;
+      this.selectedIds = [feat.id];
       this._updateDescriptionPanel();
       this.render();
       return;
@@ -1325,6 +1458,8 @@ class VirtualMapApp {
       this.activeDraw = {
         mode: 'building',
         type: sym.id,
+        shape: this.draftProps.shape || 'rect',
+        rotation: Number(this.draftProps.rotation) || 0,
         start: wpt
       };
       return;
@@ -1426,6 +1561,19 @@ class VirtualMapApp {
         this._syncRotationInput(deg);
       } else if (this.dragState.type === 'vertex') {
         f.points[this.dragState.index] = { x: wpt.x, y: wpt.y };
+      } else if (this.dragState.type === 'move-group') {
+        const dx = wpt.x - this.dragState.lastX;
+        const dy = wpt.y - this.dragState.lastY;
+        this.dragState.lastX = wpt.x;
+        this.dragState.lastY = wpt.y;
+        for (const gf of this.dragState.features) {
+          if (gf.points) {
+            gf.points.forEach((p) => { p.x += dx; p.y += dy; });
+          } else {
+            gf.x += dx;
+            gf.y += dy;
+          }
+        }
       } else if (this.dragState.type === 'move') {
         const dx = wpt.x - this.dragState.lastX;
         const dy = wpt.y - this.dragState.lastY;
@@ -1499,8 +1647,14 @@ class VirtualMapApp {
       const start = this.activeDraw.start;
       const dx = Math.abs(wpt.x - start.x);
       const dy = Math.abs(wpt.y - start.y);
-      const w = dx < 6 ? 34 : Math.round(dx);
-      const h = dy < 6 ? 18 : Math.round(dy);
+      const shape = this.draftProps.shape || 'rect';
+      const defaultSide = shape === 'circle' || shape === 'cross' || shape === 'courtyard' ? 36 : 34;
+      const defaultH = shape === 'circle' || shape === 'cross' || shape === 'courtyard' ? 36 : shape === 'l_shape' || shape === 'u_shape' ? 28 : 18;
+      let w = dx < 6 ? defaultSide : Math.round(dx);
+      let h = dy < 6 ? defaultH : Math.round(dy);
+      if (shape === 'circle' && dx >= 6 && dy >= 6) {
+        w = h = Math.max(w, h);
+      }
       const cx = dx < 6 ? start.x : (start.x + wpt.x) / 2;
       const cy = dy < 6 ? start.y : (start.y + wpt.y) / 2;
 
@@ -1513,11 +1667,12 @@ class VirtualMapApp {
         y: Math.round(cy),
         w,
         h,
-        props: { ...this.draftProps }
+        props: { ...this.draftProps, shape }
       };
       this.features.push(feat);
       this.activeDraw = null;
       this.selectedId = feat.id;
+      this.selectedIds = [feat.id];
       this._updateDescriptionPanel();
       this.render();
     }
@@ -1711,6 +1866,7 @@ class VirtualMapApp {
           f.props.unopened = !!this.activeDraw.unopened;
         }
         this.selectedId = f.id;
+        this.selectedIds = [f.id];
         this._updateDescriptionPanel();
       }
       this.activeDraw = null;
@@ -1735,6 +1891,7 @@ class VirtualMapApp {
       };
       this.features.push(feat);
       this.selectedId = feat.id;
+      this.selectedIds = [feat.id];
       this._updateDescriptionPanel();
     }
     this.activeDraw = null;
@@ -1748,10 +1905,37 @@ class VirtualMapApp {
   }
 
   deleteSelected() {
-    if (!this.selectedId) return;
+    const idsToDel = new Set(this.selectedIds.length ? this.selectedIds : this.selectedId ? [this.selectedId] : []);
+    if (idsToDel.size === 0) return;
     this.pushHistory();
-    this.features = this.features.filter((f) => f.id !== this.selectedId);
+    this.features = this.features.filter((f) => !idsToDel.has(f.id));
     this.selectedId = null;
+    this.selectedIds = [];
+    this._updateDescriptionPanel();
+    this.render();
+  }
+
+  mergeBuildingList(buildings) {
+    if (!buildings || buildings.length < 2) return;
+    const merged = mergeBuildings(buildings);
+    if (!merged) return;
+    merged.id = `f_${Date.now()}_${this.nextId++}`;
+    this.pushHistory();
+    const removeIds = new Set(buildings.map((b) => b.id));
+    let insertIdx = -1;
+    const kept = [];
+    for (let i = 0; i < this.features.length; i++) {
+      if (removeIds.has(this.features[i].id)) {
+        insertIdx = kept.length;
+      } else {
+        kept.push(this.features[i]);
+      }
+    }
+    if (insertIdx < 0) kept.push(merged);
+    else kept.splice(insertIdx, 0, merged);
+    this.features = kept;
+    this.selectedId = merged.id;
+    this.selectedIds = [merged.id];
     this._updateDescriptionPanel();
     this.render();
   }
@@ -1762,6 +1946,7 @@ class VirtualMapApp {
     this.features = this.features.filter((f) => !this._featureHitsCircle(f, wx, wy, r));
     if (this.features.length !== before && this.selectedId && !this.features.some((f) => f.id === this.selectedId)) {
       this.selectedId = null;
+      this.selectedIds = [];
       this._updateDescriptionPanel();
     }
   }
@@ -1829,13 +2014,8 @@ class VirtualMapApp {
     }
     for (let i = this.features.length - 1; i >= 0; i--) {
       const f = this.features[i];
-      if (f.kind === 'building') {
-        const dx = wx - f.x;
-        const dy = wy - f.y;
-        const rad = -((Number(f.props?.rotation) || 0) * Math.PI) / 180;
-        const lx = dx * Math.cos(rad) - dy * Math.sin(rad);
-        const ly = dx * Math.sin(rad) + dy * Math.cos(rad);
-        if (Math.abs(lx) <= (f.w || 26) / 2 + tol && Math.abs(ly) <= (f.h || 14) / 2 + tol) return f;
+      if (f.kind === 'building' && isPointInBuilding(wx, wy, f, tol)) {
+        return f;
       }
     }
     for (let i = this.features.length - 1; i >= 0; i--) {
@@ -1876,6 +2056,7 @@ class VirtualMapApp {
     this.pushHistory();
     this.cancelActiveDraw();
     this.selectedId = null;
+    this.selectedIds = [];
     const oldW = this.terrain.worldW;
     const oldH = this.terrain.worldH;
 
@@ -1955,6 +2136,7 @@ class VirtualMapApp {
       this.pushHistory();
       this.cancelActiveDraw();
       this.selectedId = null;
+      this.selectedIds = [];
 
       const wKm = Number(data.widthKm) || 12;
       const hKm = Number(data.heightKm) || 9;
@@ -2009,6 +2191,7 @@ class VirtualMapApp {
         features: this.features,
         layers: this.layers,
         selectedId: null,
+        selectedIds: [],
         activeDraw: null,
         hoverWorld: null,
         brushCursor: null,
@@ -2085,6 +2268,7 @@ class VirtualMapApp {
         features: this.features,
         layers: this.layers,
         selectedId: this.selectedId,
+        selectedIds: this.selectedIds,
         activeDraw: this.activeDraw,
         hoverWorld: this.hoverWorld,
         hoverSnap: this.hoverSnap,
