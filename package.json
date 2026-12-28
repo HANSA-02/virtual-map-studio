@@ -1,7 +1,9 @@
 {
   "name": "virtual-map-studio",
-  "version": "1.0.0",
+  "version": "0.1.0-beta.0",
   "description": "Virtual Map Studio — Korean Topographic Cartography Editor",
+  "author": "루프트한사",
+  "homepage": "https://github.com/HANSA-02/virtual-map-studio",
   "main": "electron/main.js",
   "scripts": {
     "start": "electron .",
