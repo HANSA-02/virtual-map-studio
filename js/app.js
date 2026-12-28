@@ -1,8 +1,8 @@
-import { CATEGORIES, SYMBOL_CATALOG, SYMBOL_MAP, SUBWAY_COLORS, UNOPENED_ELIGIBLE_TYPES, drawSymbolThumbnail } from './catalog.js?v=20';
+import { CATEGORIES, SYMBOL_CATALOG, SYMBOL_MAP, SUBWAY_COLORS, UNOPENED_ELIGIBLE_TYPES, drawSymbolThumbnail } from './catalog.js?v=21';
 import { TerrainEngine } from './terrain.js?v=9';
-import { renderMapScene, computeScaleBarInfo, flattenCurvePoints, getBuildingRotateHandle, getBridgeHalfSize, getBridgeResizeHandle, getBuildingResizeHandles, getBridgeBendHandle, getRoadShieldPose, getRoadLabelPose, getRoadLabelRotateHandle } from './renderer.js?v=20';
+import { renderMapScene, computeScaleBarInfo, flattenCurvePoints, getBuildingRotateHandle, getBridgeHalfSize, getBridgeResizeHandle, getBuildingResizeHandles, getBridgeBendHandle, getRoadShieldPose, getRoadLabelPose, getRoadLabelRotateHandle } from './renderer.js?v=21';
 import { buildSampleMap } from './sampleMap.js?v=4';
-import { getLang, setLang, t, getSymbolText } from './i18n.js?v=20';
+import { getLang, setLang, t, getSymbolText } from './i18n.js?v=21';
 import { renderManualModalContent } from './manualContent.js?v=19';
 import { BUILDING_SHAPES, findOverlappingBuildingCluster, mergeBuildings, isPointInBuilding } from './buildingGeometry.js?v=3';
 import { ROAD_GRADE_STANDARDS, ROAD_DECK_WIDTHS, evaluateRoadSegmentGrade, evaluateRoadGradeSpans, mergeBridgeSpans } from './grade.js?v=15';
@@ -1166,7 +1166,7 @@ class VirtualMapApp {
       form.appendChild(row);
     };
 
-    const addNumberRow = (label, key, min, max, step = 1) => {
+    const addNumberRow = (label, key, min, max, step = 1, defaultVal = 0) => {
       const row = document.createElement('div');
       row.className = 'prop-row';
       row.innerHTML = `<label>${label}</label>`;
@@ -1176,7 +1176,7 @@ class VirtualMapApp {
       inp.min = String(min);
       inp.max = String(max);
       inp.step = String(step);
-      inp.value = props[key] ?? 0;
+      inp.value = props[key] ?? defaultVal;
       inp.addEventListener('input', (e) => onChange(key, Number(e.target.value)));
       row.appendChild(inp);
       form.appendChild(row);
@@ -1215,10 +1215,16 @@ class VirtualMapApp {
       shieldSel.addEventListener('change', (e) => onChange('shieldStyle', e.target.value));
       shieldRow.appendChild(shieldSel);
       form.appendChild(shieldRow);
+
+      addNumberRow(t('propShieldScale'), 'shieldScale', 0.6, 2.5, 0.1, 1);
+    }
+
+    if (selectedFeature && selectedFeature.kind === 'line' && (UNOPENED_ELIGIBLE_TYPES.has(typeId) || typeId === 'river' || typeId === 'canal')) {
+      addNumberRow(t('propRoadLabelSize'), 'labelSize', 7, 32, 1, 11);
     }
 
     if (selectedFeature && selectedFeature.kind === 'line' && UNOPENED_ELIGIBLE_TYPES.has(typeId)) {
-      addNumberRow(t('propRoadLabelRot'), 'labelRot', -180, 180, 5);
+      addNumberRow(t('propRoadLabelRot'), 'labelRot', -180, 180, 5, 0);
     }
 
     if (typeId === 'label') {

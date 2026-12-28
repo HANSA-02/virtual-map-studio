@@ -4,8 +4,8 @@
  * dynamic water/coastlines, buildings, zones, boundaries, symbols, and halo typography.
  */
 
-import { drawPointSymbol } from './catalog.js?v=20';
-import { t } from './i18n.js?v=20';
+import { drawPointSymbol } from './catalog.js?v=21';
+import { t } from './i18n.js?v=21';
 import { traceLocalBuildingPath } from './buildingGeometry.js?v=5';
 import { evaluateRoadGradeSpans } from './grade.js?v=15';
 
@@ -803,7 +803,7 @@ function drawAllWaterways(ctx, features, terrain, viewportInfo) {
   for (const f of waterways) {
     if (f.props?.label) {
       const mid = getPolylineMidpoint(f.points);
-      drawHaloText(ctx, f.props.label, mid.x, mid.y - 10, '#16669c', 11.5, 'italic 600');
+      drawHaloText(ctx, f.props.label, mid.x, mid.y - 10, '#16669c', getRoadLabelFontSize(f, 11.5), 'italic 600');
     }
   }
 }
@@ -931,7 +931,7 @@ function drawAllTunnels(ctx, features) {
 
     if (f.props?.routeNo && st) {
       const sp = getRoadShieldPose(f);
-      drawRouteShield(ctx, f.type, String(f.props.routeNo), sp.x, sp.y, f.props?.shieldStyle);
+      drawRouteShield(ctx, f.type, String(f.props.routeNo), sp.x, sp.y, f.props?.shieldStyle, f.props?.shieldScale);
     }
     if (f.props?.label) {
       drawRoadNameText(ctx, f, '#1e293b', 11.5, '700');
@@ -1190,7 +1190,7 @@ function drawSurfaceTransportation(ctx, features) {
         const label = r.props?.label;
         if (routeNo) {
           const sp = getRoadShieldPose(r);
-          drawRouteShield(ctx, r.type, String(routeNo), sp.x, sp.y, r.props?.shieldStyle);
+          drawRouteShield(ctx, r.type, String(routeNo), sp.x, sp.y, r.props?.shieldStyle, r.props?.shieldScale);
         }
         if (label) {
           drawRoadNameText(ctx, r, '#334155', 11, '600');
@@ -1231,10 +1231,12 @@ function octagonPath(ctx, x, y, w, h, cut) {
   ctx.closePath();
 }
 
-export function drawRouteShield(ctx, roadType, code, x, y, shieldStyle = 'auto') {
+export function drawRouteShield(ctx, roadType, code, x, y, shieldStyle = 'auto', shieldScale = 1) {
   const style = resolveShieldStyle(roadType, shieldStyle);
+  const sc = Math.max(0.5, Math.min(3.0, Number(shieldScale) || 1));
   ctx.save();
   ctx.translate(x, y);
+  if (sc !== 1) ctx.scale(sc, sc);
   ctx.font = 'bold 10px sans-serif';
   const tw = Math.max(19, ctx.measureText(code).width + 8);
   const th = 14;
@@ -1666,8 +1668,9 @@ function drawHaloText(ctx, text, x, y, color = '#111827', size = 12, weight = '6
 export function getRoadShieldPose(f) {
   const code = String(f?.props?.routeNo || '');
   const style = resolveShieldStyle(f?.type, f?.props?.shieldStyle);
-  const w = Math.max(22, code.length * 8 + 12);
-  const h = style === 'city_express' || style === 'city_normal' ? 18 : 16;
+  const sc = Math.max(0.5, Math.min(3.0, Number(f?.props?.shieldScale) || 1));
+  const w = Math.max(22, code.length * 8 + 12) * sc;
+  const h = (style === 'city_express' || style === 'city_normal' ? 18 : 16) * sc;
   if (f?.props?.shieldPos && Number.isFinite(Number(f.props.shieldPos.x)) && Number.isFinite(Number(f.props.shieldPos.y))) {
     return { x: Number(f.props.shieldPos.x), y: Number(f.props.shieldPos.y), w, h };
   }
@@ -1678,10 +1681,17 @@ export function getRoadShieldPose(f) {
   return { x: mid.x, y: mid.y, w, h };
 }
 
+export function getRoadLabelFontSize(f, defaultSize = 11) {
+  const raw = Number(f?.props?.labelSize);
+  return Number.isFinite(raw) && raw > 0 ? Math.max(7, Math.min(36, raw)) : defaultSize;
+}
+
 export function getRoadLabelPose(f) {
   const text = String(f?.props?.label || '');
-  const hw = Math.max(18, text.length * 5.6 + 6);
-  const hh = 8.5;
+  const fontSize = getRoadLabelFontSize(f, 11);
+  const scale = fontSize / 11;
+  const hw = Math.max(16, text.length * 5.6 * scale + 6);
+  const hh = Math.max(7.5, fontSize * 0.77);
   const rot = Number(f?.props?.labelRot) || 0;
   if (f?.props?.labelPos && Number.isFinite(Number(f.props.labelPos.x)) && Number.isFinite(Number(f.props.labelPos.y))) {
     return { x: Number(f.props.labelPos.x), y: Number(f.props.labelPos.y), rot, hw, hh };
@@ -1730,10 +1740,11 @@ export function getRoadLabelRotateHandle(f, zoom = 1) {
 
 function drawRoadNameText(ctx, f, color = '#334155', size = 11, weight = '600') {
   const pose = getRoadLabelPose(f);
+  const fontSize = getRoadLabelFontSize(f, size);
   ctx.save();
   ctx.translate(pose.x, pose.y);
   if (pose.rot) ctx.rotate((pose.rot * Math.PI) / 180);
-  drawHaloText(ctx, f.props.label, 0, 0, color, size, weight, 'center');
+  drawHaloText(ctx, f.props.label, 0, 0, color, fontSize, weight, 'center');
   ctx.restore();
 }
 

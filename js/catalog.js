@@ -1,4 +1,4 @@
-import { t } from './i18n.js?v=20';
+import { t } from './i18n.js?v=21';
 
 /**
  * Korean Cartographic Symbol Catalog (우리나라 기호 · 공통 기호 · 세계 기호)
@@ -428,6 +428,46 @@ export const SYMBOL_CATALOG = [
     drawMode: 'point',
     defaultProps: { label: '우체국' },
     description: '우체국(우편취급국) 위치를 표시합니다.'
+  },
+  {
+    id: 'sym_fire',
+    name: '소방서',
+    shortName: '소방서',
+    category: 'korea',
+    origin: '우리나라 기호',
+    drawMode: 'point',
+    defaultProps: { label: '소방서' },
+    description: '소방서 및 119안전센터 위치를 붉은 불꽃 기호로 표시합니다.'
+  },
+  {
+    id: 'sym_police',
+    name: '경찰서',
+    shortName: '경찰서',
+    category: 'korea',
+    origin: '우리나라 기호',
+    drawMode: 'point',
+    defaultProps: { label: '경찰서' },
+    description: '경찰서·지구대·파출소 위치를 파란 방패와 별 기호로 표시합니다.'
+  },
+  {
+    id: 'sym_library',
+    name: '도서관',
+    shortName: '도서관',
+    category: 'korea',
+    origin: '우리나라 기호',
+    drawMode: 'point',
+    defaultProps: { label: '도서관' },
+    description: '시립·구립·공공 도서관 위치를 펼쳐진 책 기호로 표시합니다.'
+  },
+  {
+    id: 'sym_agency',
+    name: '정부기관',
+    shortName: '정부기관',
+    category: 'korea',
+    origin: '우리나라 기호',
+    drawMode: 'point',
+    defaultProps: { label: '정부기관' },
+    description: '공공기관, 행정·사법기관 및 공공청사 위치를 기둥 청사 기호로 표시합니다.'
   },
   {
     id: 'sym_heritage',
@@ -1284,6 +1324,115 @@ export function drawPointSymbol(ctx, id, x, y, scale = 1, rotationDeg = 0, props
       ctx.lineTo(4, 0);
       ctx.moveTo(0, -3);
       ctx.lineTo(0, 5);
+      ctx.stroke();
+      break;
+    }
+    case 'sym_fire': {
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = '#dc2626';
+      ctx.lineWidth = 1.3;
+      ctx.beginPath();
+      ctx.arc(0, 0, 5.4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#dc2626';
+      ctx.beginPath();
+      ctx.moveTo(0, -4.1);
+      ctx.bezierCurveTo(2.8, -1.8, 3.3, 1.0, 2.2, 2.9);
+      ctx.quadraticCurveTo(0, 4.3, -2.2, 2.9);
+      ctx.bezierCurveTo(-3.3, 1.0, -2.6, -1.6, 0, -4.1);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.moveTo(0, -1.0);
+      ctx.quadraticCurveTo(1.3, 0.8, 0.7, 2.2);
+      ctx.quadraticCurveTo(0, 2.8, -0.7, 2.2);
+      ctx.quadraticCurveTo(-1.3, 0.8, 0, -1.0);
+      ctx.closePath();
+      ctx.fill();
+      break;
+    }
+    case 'sym_police': {
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = '#1d4ed8';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(0, -5.5);
+      ctx.lineTo(4.8, -3.8);
+      ctx.lineTo(4.2, 1.6);
+      ctx.quadraticCurveTo(3.2, 4.3, 0, 5.8);
+      ctx.quadraticCurveTo(-3.2, 4.3, -4.2, 1.6);
+      ctx.lineTo(-4.8, -3.8);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#1d4ed8';
+      ctx.beginPath();
+      for (let i = 0; i < 10; i++) {
+        const r = i % 2 === 0 ? 2.7 : 1.15;
+        const a = -Math.PI / 2 + (i * Math.PI) / 5;
+        const sx = Math.cos(a) * r;
+        const sy = 0.2 + Math.sin(a) * r;
+        if (i === 0) ctx.moveTo(sx, sy);
+        else ctx.lineTo(sx, sy);
+      }
+      ctx.closePath();
+      ctx.fill();
+      break;
+    }
+    case 'sym_library': {
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = '#0369a1';
+      ctx.lineWidth = 1.3;
+      ctx.beginPath();
+      ctx.moveTo(0, -3.2);
+      ctx.quadraticCurveTo(-2.8, -4.4, -5.4, -3.4);
+      ctx.lineTo(-5.4, 3.6);
+      ctx.quadraticCurveTo(-2.8, 2.7, 0, 4.1);
+      ctx.quadraticCurveTo(2.8, 2.7, 5.4, 3.6);
+      ctx.lineTo(5.4, -3.4);
+      ctx.quadraticCurveTo(2.8, -4.4, 0, -3.2);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(0, -3.2);
+      ctx.lineTo(0, 4.1);
+      ctx.moveTo(-3.8, -1.3);
+      ctx.lineTo(-1.3, -1.0);
+      ctx.moveTo(-3.8, 0.7);
+      ctx.lineTo(-1.3, 1.0);
+      ctx.moveTo(1.3, -1.0);
+      ctx.lineTo(3.8, -1.3);
+      ctx.moveTo(1.3, 1.0);
+      ctx.lineTo(3.8, 0.7);
+      ctx.stroke();
+      break;
+    }
+    case 'sym_agency': {
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = '#1e3a8a';
+      ctx.lineWidth = 1.3;
+      ctx.beginPath();
+      ctx.moveTo(0, -5.4);
+      ctx.lineTo(5.4, -2.1);
+      ctx.lineTo(-5.4, -2.1);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillRect(-4.4, -2.1, 8.8, 5.7);
+      ctx.beginPath();
+      ctx.moveTo(-3.2, -2.1);
+      ctx.lineTo(-3.2, 3.6);
+      ctx.moveTo(0, -2.1);
+      ctx.lineTo(0, 3.6);
+      ctx.moveTo(3.2, -2.1);
+      ctx.lineTo(3.2, 3.6);
+      ctx.moveTo(-5.4, 3.6);
+      ctx.lineTo(5.4, 3.6);
+      ctx.moveTo(-5.8, 5.1);
+      ctx.lineTo(5.8, 5.1);
       ctx.stroke();
       break;
     }
