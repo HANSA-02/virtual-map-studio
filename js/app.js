@@ -1828,53 +1828,57 @@ class VirtualMapApp {
   readVrmapFile(file) {
     const reader = new FileReader();
     reader.onload = () => {
-      try {
-        const data = JSON.parse(String(reader.result));
-        if (!data || (!Array.isArray(data.features) && !Array.isArray(data.heights))) {
-          throw new Error('Invalid vrmap payload');
-        }
-        this.pushHistory();
-        this.cancelActiveDraw();
-        this.selectedId = null;
-
-        const wKm = Number(data.widthKm) || 12;
-        const hKm = Number(data.heightKm) || 9;
-        this.terrain.resizeDimensions(wKm, hKm, false);
-
-        if (Array.isArray(data.heights) && data.heights.length === this.terrain.heights.length) {
-          this.terrain.restoreState({
-            widthKm: wKm,
-            heightKm: hKm,
-            heights: new Float32Array(data.heights),
-            seaLevel: Number(data.seaLevel) || 0,
-            contourInterval: Number(data.contourInterval) || 10
-          });
-        } else {
-          this.terrain.seaLevel = Number(data.seaLevel) || 0;
-          this.terrain.contourInterval = Number(data.contourInterval) || 10;
-          this.terrain.dirty = true;
-        }
-
-        this.features = Array.isArray(data.features) ? data.features : [];
-        if (data.layers && typeof data.layers === 'object') {
-          Object.assign(this.layers, data.layers);
-          for (const key of Object.keys(this.layers)) {
-            const el = document.getElementById(`layer-${key}`);
-            if (el) el.checked = !!this.layers[key];
-          }
-        }
-
-        document.getElementById('select-contour-interval').value = String(this.terrain.contourInterval);
-        this._updateTerrainReadout();
-        this._updateMapSizeUI();
-        this._updateDescriptionPanel();
-        this.fitToViewport();
-        this.render();
-      } catch (err) {
-        alert(t('vrmapError'));
-      }
+      this.loadVrmapText(String(reader.result));
     };
     reader.readAsText(file);
+  }
+
+  loadVrmapText(rawText) {
+    try {
+      const data = JSON.parse(rawText);
+      if (!data || (!Array.isArray(data.features) && !Array.isArray(data.heights))) {
+        throw new Error('Invalid vrmap payload');
+      }
+      this.pushHistory();
+      this.cancelActiveDraw();
+      this.selectedId = null;
+
+      const wKm = Number(data.widthKm) || 12;
+      const hKm = Number(data.heightKm) || 9;
+      this.terrain.resizeDimensions(wKm, hKm, false);
+
+      if (Array.isArray(data.heights) && data.heights.length === this.terrain.heights.length) {
+        this.terrain.restoreState({
+          widthKm: wKm,
+          heightKm: hKm,
+          heights: new Float32Array(data.heights),
+          seaLevel: Number(data.seaLevel) || 0,
+          contourInterval: Number(data.contourInterval) || 10
+        });
+      } else {
+        this.terrain.seaLevel = Number(data.seaLevel) || 0;
+        this.terrain.contourInterval = Number(data.contourInterval) || 10;
+        this.terrain.dirty = true;
+      }
+
+      this.features = Array.isArray(data.features) ? data.features : [];
+      if (data.layers && typeof data.layers === 'object') {
+        Object.assign(this.layers, data.layers);
+        for (const key of Object.keys(this.layers)) {
+          const el = document.getElementById(`layer-${key}`);
+          if (el) el.checked = !!this.layers[key];
+        }
+      }
+
+      document.getElementById('select-contour-interval').value = String(this.terrain.contourInterval);
+      this._updateTerrainReadout();
+      this._updateMapSizeUI();
+      this._updateDescriptionPanel();
+      this.fitToViewport();
+      this.render();
+    } catch (err) {
+      alert(t('vrmapError'));
+    }
   }
 
   exportPNG() {
@@ -2011,3 +2015,9 @@ function pointInPolygon(px, py, pts) {
 window.addEventListener('DOMContentLoaded', () => {
   window.__mapApp = new VirtualMapApp();
 });
+
+window.__openVrmapFromDesktop = (rawText) => {
+  if (window.__mapApp) {
+    window.__mapApp.loadVrmapText(rawText);
+  }
+};
