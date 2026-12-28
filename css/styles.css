@@ -1123,6 +1123,11 @@ input, select, textarea {
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.55);
 }
 
+.hud-mode-btn.grade-active {
+  background: #15803d;
+  color: #ffffff;
+}
+
 .segmented-toggle {
   display: grid;
   grid-template-columns: 1fr 1fr;

@@ -4,8 +4,8 @@
  * dynamic water/coastlines, buildings, zones, boundaries, symbols, and halo typography.
  */
 
-import { drawPointSymbol } from './catalog.js?v=8';
-import { t } from './i18n.js?v=8';
+import { drawPointSymbol } from './catalog.js?v=9';
+import { t } from './i18n.js?v=9';
 import { traceLocalBuildingPath } from './buildingGeometry.js?v=5';
 
 const ROAD_HIERARCHY = {
@@ -292,7 +292,7 @@ export function renderMapScene(ctx, state, viewportInfo) {
     }
 
     if (activeDraw) {
-      drawActivePreview(ctx, activeDraw, hoverWorld, zoom);
+      drawActivePreview(ctx, activeDraw, hoverWorld, zoom, state.gradeCheck);
     }
 
     if (state.hoverSnap && activeTool === 'sym_station') {
@@ -1504,7 +1504,7 @@ function drawSelectionHighlight(ctx, f, zoom, showHandles = true) {
   ctx.restore();
 }
 
-function drawActivePreview(ctx, activeDraw, hoverWorld, zoom) {
+function drawActivePreview(ctx, activeDraw, hoverWorld, zoom, gradeCheck = null) {
   ctx.save();
   if (activeDraw.mode === 'building' && activeDraw.start && hoverWorld) {
     const cx = (activeDraw.start.x + hoverWorld.x) / 2;
@@ -1528,17 +1528,67 @@ function drawActivePreview(ctx, activeDraw, hoverWorld, zoom) {
     return;
   }
 
-  const pts = [...(activeDraw.points || [])];
-  if (hoverWorld) pts.push(hoverWorld);
-  if (pts.length >= 2) {
+  const committed = activeDraw.points || [];
+  if (committed.length >= 2) {
     ctx.strokeStyle = '#dd732c';
     ctx.lineWidth = 2.2 / zoom;
     ctx.setLineDash([6 / zoom, 4 / zoom]);
-    tracePolyline(ctx, pts, activeDraw.smooth, activeDraw.mode === 'polygon' && pts.length >= 3);
+    tracePolyline(ctx, committed, activeDraw.smooth, activeDraw.mode === 'polygon' && !hoverWorld && committed.length >= 3);
     ctx.stroke();
   }
+
+  if (hoverWorld && committed.length >= 1) {
+    const last = committed[committed.length - 1];
+    let segColor = '#dd732c';
+    if (gradeCheck?.blocked) segColor = '#dc2626';
+    else if (gradeCheck?.needsBridge) segColor = '#0284c7';
+
+    ctx.strokeStyle = segColor;
+    ctx.lineWidth = (gradeCheck?.blocked ? 3 : 2.2) / zoom;
+    ctx.setLineDash([6 / zoom, 4 / zoom]);
+    ctx.beginPath();
+    ctx.moveTo(last.x, last.y);
+    ctx.lineTo(hoverWorld.x, hoverWorld.y);
+    ctx.stroke();
+
+    if (gradeCheck && !gradeCheck.isTunnel) {
+      let msg;
+      let msgCol = '#15803d';
+      if (gradeCheck.blocked) {
+        msg = t('gradeBlockedMsg', { pct: gradeCheck.effectiveGradePct, max: gradeCheck.maxGrade });
+        msgCol = '#dc2626';
+      } else if (gradeCheck.needsBridge) {
+        msg = t('gradeBridgeMsg', { pct: gradeCheck.gradePct });
+        msgCol = '#0369a1';
+      } else {
+        msg = t('gradeOkMsg', { pct: gradeCheck.effectiveGradePct, max: gradeCheck.maxGrade });
+      }
+      ctx.setLineDash([]);
+      ctx.font = `bold ${11.5 / zoom}px sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'bottom';
+      ctx.lineWidth = 3.5 / zoom;
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.96)';
+      ctx.strokeText(msg, hoverWorld.x, hoverWorld.y - 14 / zoom);
+      ctx.fillStyle = msgCol;
+      ctx.fillText(msg, hoverWorld.x, hoverWorld.y - 14 / zoom);
+
+      if (gradeCheck.blocked) {
+        const r = 6 / zoom;
+        ctx.strokeStyle = '#dc2626';
+        ctx.lineWidth = 2.2 / zoom;
+        ctx.beginPath();
+        ctx.moveTo(hoverWorld.x - r, hoverWorld.y - r);
+        ctx.lineTo(hoverWorld.x + r, hoverWorld.y + r);
+        ctx.moveTo(hoverWorld.x + r, hoverWorld.y - r);
+        ctx.lineTo(hoverWorld.x - r, hoverWorld.y + r);
+        ctx.stroke();
+      }
+    }
+  }
+
   ctx.setLineDash([]);
-  for (const p of activeDraw.points || []) {
+  for (const p of committed) {
     ctx.fillStyle = '#dd732c';
     ctx.beginPath();
     ctx.arc(p.x, p.y, 4 / zoom, 0, Math.PI * 2);

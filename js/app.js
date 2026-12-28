@@ -1,9 +1,10 @@
-import { CATEGORIES, SYMBOL_CATALOG, SYMBOL_MAP, SUBWAY_COLORS, UNOPENED_ELIGIBLE_TYPES, drawSymbolThumbnail } from './catalog.js?v=8';
-import { TerrainEngine } from './terrain.js?v=8';
-import { renderMapScene, computeScaleBarInfo, flattenCurvePoints, getBuildingRotateHandle, getBridgeHalfSize, getBridgeResizeHandle } from './renderer.js?v=8';
+import { CATEGORIES, SYMBOL_CATALOG, SYMBOL_MAP, SUBWAY_COLORS, UNOPENED_ELIGIBLE_TYPES, drawSymbolThumbnail } from './catalog.js?v=9';
+import { TerrainEngine } from './terrain.js?v=9';
+import { renderMapScene, computeScaleBarInfo, flattenCurvePoints, getBuildingRotateHandle, getBridgeHalfSize, getBridgeResizeHandle } from './renderer.js?v=9';
 import { buildSampleMap } from './sampleMap.js?v=3';
-import { getLang, setLang, t, getSymbolText } from './i18n.js?v=8';
+import { getLang, setLang, t, getSymbolText } from './i18n.js?v=9';
 import { BUILDING_SHAPES, findOverlappingBuildingCluster, mergeBuildings, isPointInBuilding } from './buildingGeometry.js?v=3';
+import { ROAD_GRADE_STANDARDS, evaluateRoadSegmentGrade } from './grade.js?v=9';
 import {
   detectExternalFileKind,
   decodePngHeightmap,
@@ -42,6 +43,7 @@ class VirtualMapApp {
 
     // Default properties for next created feature
     this.draftProps = {};
+    this.gradeLimitEnabled = true;
     this.brushRadius = 90;
     this.brushStrength = 14;
     this.brushShape = 'circle'; // 'circle' | 'ellipse' | 'line'
@@ -117,6 +119,7 @@ class VirtualMapApp {
       btnHudOpened: document.getElementById('btn-hud-opened'),
       btnHudUnopened: document.getElementById('btn-hud-unopened'),
       btnHudTunnel: document.getElementById('btn-hud-tunnel'),
+      btnHudGrade: document.getElementById('btn-hud-grade'),
       scaleRatioText: document.getElementById('scale-ratio-text'),
       scaleSegments: document.getElementById('scale-segments'),
       scaleLabels: document.getElementById('scale-labels'),
@@ -345,6 +348,9 @@ class VirtualMapApp {
     this.dom.btnHudTunnel.addEventListener('click', () => {
       const next = this.activeDraw ? !this.activeDraw.tunnel : !this.draftProps.tunnel;
       this._setDrawTunnelMode(next);
+    });
+    this.dom.btnHudGrade.addEventListener('click', () => {
+      this._setGradeLimitEnabled(!this.gradeLimitEnabled);
     });
 
     // Canvas Mouse / Wheel / Keyboard Events
@@ -1179,6 +1185,22 @@ class VirtualMapApp {
           !props.tunnel,
           (pickSurface) => onChange('tunnel', !pickSurface)
         );
+        if (!selectedFeature) {
+          addSegmentedToggle(
+            t('propGradeLimit'),
+            t('gradeLimitOn'),
+            t('gradeLimitOff'),
+            this.gradeLimitEnabled,
+            (pickOn) => this._setGradeLimitEnabled(pickOn)
+          );
+          const std = ROAD_GRADE_STANDARDS[typeId];
+          if (std) {
+            const hint = document.createElement('p');
+            hint.className = 'desc-text';
+            hint.textContent = t('gradeStdHint', { flat: std.flat, mountain: std.mountain });
+            form.appendChild(hint);
+          }
+        }
       }
     }
 
@@ -1618,6 +1640,22 @@ class VirtualMapApp {
       } else {
         const last = this.activeDraw.points[this.activeDraw.points.length - 1];
         if (Math.hypot(last.x - wpt.x, last.y - wpt.y) > 4 / this.zoom) {
+          if (
+            this.activeDraw.mode === 'line' &&
+            UNOPENED_ELIGIBLE_TYPES.has(this.activeDraw.type) &&
+            this.gradeLimitEnabled &&
+            !this.activeDraw.tunnel
+          ) {
+            const check = evaluateRoadSegmentGrade(this.terrain, this.activeDraw.type, last, wpt, {
+              gradeLimitEnabled: true,
+              isTunnel: false
+            });
+            if (!check.allowed) {
+              this.dom.drawHudText.textContent = t('gradeBlockedMsg', { pct: check.effectiveGradePct, max: check.maxGrade });
+              this.render();
+              return;
+            }
+          }
           this.activeDraw.points.push(wpt);
         }
       }
@@ -1996,6 +2034,7 @@ class VirtualMapApp {
         this.dom.btnHudOpened.classList.toggle('active', !unopened);
         this.dom.btnHudUnopened.classList.toggle('active', unopened);
         this.dom.btnHudTunnel.classList.toggle('tunnel-active', tunnel);
+        this.dom.btnHudGrade.classList.toggle('grade-active', this.gradeLimitEnabled);
       } else {
         this.dom.hudStatusGroup.classList.add('hidden');
       }
@@ -2037,6 +2076,13 @@ class VirtualMapApp {
       this.render();
     }
     this._updateDescriptionPanel();
+  }
+
+  _setGradeLimitEnabled(enabled) {
+    this.gradeLimitEnabled = !!enabled;
+    this.dom.btnHudGrade.classList.toggle('grade-active', this.gradeLimitEnabled);
+    this._updateDescriptionPanel();
+    this.render();
   }
 
   continueLineFeature(feature, atStart = false) {
@@ -2112,6 +2158,7 @@ class VirtualMapApp {
           f.props.tunnel = !!this.activeDraw.tunnel;
         }
         this._autoPlaceRiverBridges(f);
+        this._autoPlaceSpanBridges(f);
         this.selectedId = f.id;
         this.selectedIds = [f.id];
         this._updateDescriptionPanel();
@@ -2133,6 +2180,7 @@ class VirtualMapApp {
         };
         this.features.push(feat);
         this._autoPlaceRiverBridges(feat);
+        this._autoPlaceSpanBridges(feat);
         this.selectedId = feat.id;
         this.selectedIds = [feat.id];
         this._updateDescriptionPanel();
@@ -2160,6 +2208,7 @@ class VirtualMapApp {
       };
       this.features.push(feat);
       this._autoPlaceRiverBridges(feat);
+      this._autoPlaceSpanBridges(feat);
       this.selectedId = feat.id;
       this.selectedIds = [feat.id];
       this._updateDescriptionPanel();
@@ -2240,6 +2289,54 @@ class VirtualMapApp {
           created.push(bridge);
         }
       }
+    }
+    return created;
+  }
+
+  _autoPlaceSpanBridges(roadFeature) {
+    if (
+      !roadFeature ||
+      roadFeature.kind !== 'line' ||
+      !UNOPENED_ELIGIBLE_TYPES.has(roadFeature.type) ||
+      roadFeature.props?.tunnel ||
+      !roadFeature.points?.length
+    ) {
+      return [];
+    }
+    const created = [];
+    const pts = roadFeature.points;
+    for (let i = 0; i < pts.length - 1; i++) {
+      const res = evaluateRoadSegmentGrade(this.terrain, roadFeature.type, pts[i], pts[i + 1], {
+        gradeLimitEnabled: this.gradeLimitEnabled,
+        isTunnel: false
+      });
+      if (!res.needsBridge || !res.bridgeSpan) continue;
+      const sp = res.bridgeSpan;
+      const hasNearby =
+        this.features.some((b) => b.type === 'sym_bridge' && Math.hypot(b.x - sp.x, b.y - sp.y) < 24) ||
+        created.some((b) => Math.hypot(b.x - sp.x, b.y - sp.y) < 24);
+      if (hasNearby) continue;
+
+      let rotDeg = Math.round((sp.angleRad * 180) / Math.PI);
+      if (rotDeg > 180) rotDeg -= 360;
+      if (rotDeg < -180) rotDeg += 360;
+
+      const bridge = {
+        id: `f_${Date.now()}_${this.nextId++}`,
+        kind: 'point',
+        type: 'sym_bridge',
+        x: sp.x,
+        y: sp.y,
+        props: {
+          label: '',
+          rotation: rotDeg,
+          length: sp.length,
+          width: sp.width,
+          autoValleyBridge: true
+        }
+      };
+      this.features.push(bridge);
+      created.push(bridge);
     }
     return created;
   }
@@ -2999,6 +3096,21 @@ class VirtualMapApp {
   }
 
   render() {
+    let gradeCheck = null;
+    if (
+      this.activeDraw &&
+      this.activeDraw.mode === 'line' &&
+      this.hoverWorld &&
+      this.activeDraw.points?.length >= 1 &&
+      UNOPENED_ELIGIBLE_TYPES.has(this.activeDraw.type)
+    ) {
+      const last = this.activeDraw.points[this.activeDraw.points.length - 1];
+      gradeCheck = evaluateRoadSegmentGrade(this.terrain, this.activeDraw.type, last, this.hoverWorld, {
+        gradeLimitEnabled: this.gradeLimitEnabled,
+        isTunnel: !!this.activeDraw.tunnel
+      });
+    }
+
     const ctx = this.dom.canvas.getContext('2d');
     ctx.save();
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
@@ -3016,6 +3128,7 @@ class VirtualMapApp {
         hoverEndpointSnap: this.hoverEndpointSnap,
         brushCursor: this.brushCursor,
         terrainLineStart: this.terrainLineStart,
+        gradeCheck,
         activeTool: this.activeTool
       },
       {
