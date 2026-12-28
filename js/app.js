@@ -1,8 +1,8 @@
-import { CATEGORIES, SYMBOL_CATALOG, SYMBOL_MAP, SUBWAY_COLORS, UNOPENED_ELIGIBLE_TYPES, drawSymbolThumbnail } from './catalog.js?v=11';
+import { CATEGORIES, SYMBOL_CATALOG, SYMBOL_MAP, SUBWAY_COLORS, UNOPENED_ELIGIBLE_TYPES, drawSymbolThumbnail } from './catalog.js?v=13';
 import { TerrainEngine } from './terrain.js?v=9';
-import { renderMapScene, computeScaleBarInfo, flattenCurvePoints, getBuildingRotateHandle, getBridgeHalfSize, getBridgeResizeHandle } from './renderer.js?v=11';
+import { renderMapScene, computeScaleBarInfo, flattenCurvePoints, getBuildingRotateHandle, getBridgeHalfSize, getBridgeResizeHandle, getBuildingResizeHandles } from './renderer.js?v=13';
 import { buildSampleMap } from './sampleMap.js?v=3';
-import { getLang, setLang, t, getSymbolText } from './i18n.js?v=11';
+import { getLang, setLang, t, getSymbolText } from './i18n.js?v=13';
 import { BUILDING_SHAPES, findOverlappingBuildingCluster, mergeBuildings, isPointInBuilding } from './buildingGeometry.js?v=3';
 import { ROAD_GRADE_STANDARDS, evaluateRoadSegmentGrade } from './grade.js?v=10';
 import {
@@ -57,10 +57,12 @@ class VirtualMapApp {
     this.panX = 40;
     this.panY = 30;
 
-    // Undo / Redo Stacks
+    // Undo / Redo Stacks & Clipboard
     this.undoStack = [];
     this.redoStack = [];
     this.maxHistory = 35;
+    this.clipboard = [];
+    this.pasteCount = 0;
 
     // Interaction state
     this.isPanning = false;
@@ -670,6 +672,24 @@ class VirtualMapApp {
         card.appendChild(tip);
       }
 
+      const copyBtn = document.createElement('button');
+      copyBtn.type = 'button';
+      copyBtn.className = 'prop-btn';
+      copyBtn.id = 'btn-copy-selected';
+      copyBtn.textContent = t('copyBtnLabel');
+      copyBtn.addEventListener('click', () => this.copySelected());
+      actions.appendChild(copyBtn);
+
+      if (this.clipboard.length > 0) {
+        const pasteBtn = document.createElement('button');
+        pasteBtn.type = 'button';
+        pasteBtn.className = 'prop-btn';
+        pasteBtn.id = 'btn-paste-clipboard';
+        pasteBtn.textContent = t('pasteBtnLabel');
+        pasteBtn.addEventListener('click', () => this.pasteClipboard());
+        actions.appendChild(pasteBtn);
+      }
+
       const delBtn = document.createElement('button');
       delBtn.className = 'prop-btn danger';
       delBtn.textContent = t('deleteSelected');
@@ -684,12 +704,25 @@ class VirtualMapApp {
     // 2. Otherwise describe active tool
     if (this.activeTool === 'select') {
       this.dom.activeToolBadge.textContent = t('badgeSelect');
-      body.innerHTML = `
-        <div class="desc-card">
-          <div class="desc-name">${t('selectTitle')}</div>
-          <p class="desc-text">${t('selectDesc')}</p>
-        </div>
+      const card = document.createElement('div');
+      card.className = 'desc-card';
+      card.innerHTML = `
+        <div class="desc-name">${t('selectTitle')}</div>
+        <p class="desc-text">${t('selectDesc')}</p>
       `;
+      if (this.clipboard.length > 0) {
+        const actions = document.createElement('div');
+        actions.className = 'prop-actions';
+        const pasteBtn = document.createElement('button');
+        pasteBtn.type = 'button';
+        pasteBtn.className = 'prop-btn';
+        pasteBtn.id = 'btn-paste-clipboard';
+        pasteBtn.textContent = t('pasteBtnLabel');
+        pasteBtn.addEventListener('click', () => this.pasteClipboard());
+        actions.appendChild(pasteBtn);
+        card.appendChild(actions);
+      }
+      body.appendChild(card);
       return;
     }
 
@@ -1065,28 +1098,39 @@ class VirtualMapApp {
         sel.addEventListener('change', (e) => onChange('shape', e.target.value));
         shapeRow.appendChild(sel);
         form.appendChild(shapeRow);
-
-        if (selectedFeature) {
-          const addDimRow = (lbl, dimKey) => {
-            const row = document.createElement('div');
-            row.className = 'prop-row';
-            row.innerHTML = `<label>${lbl}</label>`;
-            const inp = document.createElement('input');
-            inp.type = 'number';
-            inp.min = '8';
-            inp.max = '600';
-            inp.step = '2';
-            inp.value = String(selectedFeature[dimKey] || 26);
-            inp.addEventListener('input', (e) => {
-              selectedFeature[dimKey] = Math.max(8, Number(e.target.value) || 8);
-              this.render();
-            });
-            row.appendChild(inp);
-            form.appendChild(row);
-          };
-          addDimRow(t('propWidth'), 'w');
-          addDimRow(t('propHeight'), 'h');
-        }
+      }
+      if (selectedFeature) {
+        const addDimRow = (lbl, dimKey) => {
+          const row = document.createElement('div');
+          row.className = 'prop-row';
+          row.innerHTML = `<label>${lbl}</label>`;
+          const inp = document.createElement('input');
+          inp.type = 'number';
+          inp.dataset.dimKey = dimKey;
+          inp.min = '8';
+          inp.max = '800';
+          inp.step = '2';
+          inp.value = String(Math.round(selectedFeature[dimKey] || 26));
+          inp.addEventListener('input', (e) => {
+            const nextVal = Math.max(8, Math.min(800, Number(e.target.value) || 8));
+            const oldVal = Math.max(8, Number(selectedFeature[dimKey]) || 26);
+            if (selectedFeature.props?.shape === 'merged' && Array.isArray(selectedFeature.contours)) {
+              const ratio = nextVal / oldVal;
+              selectedFeature.contours = selectedFeature.contours.map((ring) =>
+                ring.map((p) => ({
+                  x: dimKey === 'w' ? p.x * ratio : p.x,
+                  y: dimKey === 'h' ? p.y * ratio : p.y
+                }))
+              );
+            }
+            selectedFeature[dimKey] = nextVal;
+            this.render();
+          });
+          row.appendChild(inp);
+          form.appendChild(row);
+        };
+        addDimRow(t('propWidth'), 'w');
+        addDimRow(t('propHeight'), 'h');
       }
       addNumberRow(t('propRotation'), 'rotation', -180, 180, 5);
     }
@@ -1440,6 +1484,39 @@ class VirtualMapApp {
         this.activeTool === sel?.type ||
         (this.activeTool === 'building' && sel?.kind === 'building');
       if (sel && canHandle) {
+        if (sel.kind === 'building') {
+          const corners = getBuildingResizeHandles(sel, this.zoom);
+          for (const ch of corners) {
+            if (Math.hypot(ch.x - wpt.x, ch.y - wpt.y) <= 10 / this.zoom) {
+              this.pushHistory();
+              const w0 = Math.max(8, Number(sel.w) || 26);
+              const h0 = Math.max(8, Number(sel.h) || 14);
+              const rad = ((Number(sel.props?.rotation) || 0) * Math.PI) / 180;
+              const cos = Math.cos(rad);
+              const sin = Math.sin(rad);
+              const ax = -ch.sx * (w0 / 2);
+              const ay = -ch.sy * (h0 / 2);
+              this.dragState = {
+                type: 'resize-building',
+                feature: sel,
+                sx: ch.sx,
+                sy: ch.sy,
+                w0,
+                h0,
+                rad,
+                anchorWorld: {
+                  x: sel.x + ax * cos - ay * sin,
+                  y: sel.y + ax * sin + ay * cos
+                },
+                origContours:
+                  sel.props?.shape === 'merged' && Array.isArray(sel.contours)
+                    ? sel.contours.map((ring) => ring.map((p) => ({ x: p.x, y: p.y })))
+                    : null
+              };
+              return;
+            }
+          }
+        }
         if (sel.type === 'sym_bridge') {
           const rHandle = getBridgeResizeHandle(sel, this.zoom);
           if (Math.hypot(rHandle.x - wpt.x, rHandle.y - wpt.y) <= 11 / this.zoom) {
@@ -1749,6 +1826,33 @@ class VirtualMapApp {
         if (!f.props) f.props = {};
         f.props.rotation = deg;
         this._syncRotationInput(deg);
+      } else if (this.dragState.type === 'resize-building') {
+        const { sx, sy, w0, h0, rad, anchorWorld, origContours } = this.dragState;
+        const cos = Math.cos(rad);
+        const sin = Math.sin(rad);
+        const vx = (wpt.x - anchorWorld.x) * cos + (wpt.y - anchorWorld.y) * sin;
+        const vy = -(wpt.x - anchorWorld.x) * sin + (wpt.y - anchorWorld.y) * cos;
+        let nextW = Math.max(8, Math.min(800, Math.round(sx * vx)));
+        let nextH = Math.max(8, Math.min(800, Math.round(sy * vy)));
+        if (f.props?.shape === 'circle') {
+          nextW = nextH = Math.max(nextW, nextH);
+        } else if (e.shiftKey) {
+          const scale = Math.max(nextW / w0, nextH / h0);
+          nextW = Math.max(8, Math.min(800, Math.round(w0 * scale)));
+          nextH = Math.max(8, Math.min(800, Math.round(h0 * scale)));
+        }
+        if (origContours) {
+          const rx = nextW / w0;
+          const ry = nextH / h0;
+          f.contours = origContours.map((ring) => ring.map((p) => ({ x: p.x * rx, y: p.y * ry })));
+        }
+        f.w = nextW;
+        f.h = nextH;
+        const cxLocal = sx * (nextW / 2);
+        const cyLocal = sy * (nextH / 2);
+        f.x = Math.round(anchorWorld.x + cxLocal * cos - cyLocal * sin);
+        f.y = Math.round(anchorWorld.y + cxLocal * sin + cyLocal * cos);
+        this._syncBuildingSizeInputs(nextW, nextH);
       } else if (this.dragState.type === 'resize-bridge') {
         const dx = wpt.x - f.x;
         const dy = wpt.y - f.y;
@@ -1981,6 +2085,19 @@ class VirtualMapApp {
       else this.undo();
       return;
     }
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'c') {
+      const selText = window.getSelection?.()?.toString();
+      if (!selText) {
+        e.preventDefault();
+        this.copySelected();
+      }
+      return;
+    }
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'v') {
+      e.preventDefault();
+      this.pasteClipboard();
+      return;
+    }
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'm') {
       e.preventDefault();
       this.mergeShortcut();
@@ -2014,6 +2131,13 @@ class VirtualMapApp {
     const widInp = this.dom.descBody.querySelector('input[data-prop-key="width"]');
     if (lenInp) lenInp.value = String(lenVal);
     if (widInp) widInp.value = String(widVal);
+  }
+
+  _syncBuildingSizeInputs(wVal, hVal) {
+    const wInp = this.dom.descBody.querySelector('input[data-dim-key="w"]');
+    const hInp = this.dom.descBody.querySelector('input[data-dim-key="h"]');
+    if (wInp) wInp.value = String(wVal);
+    if (hInp) hInp.value = String(hVal);
   }
 
   _buildZOrderControl(feature) {
@@ -2796,6 +2920,90 @@ class VirtualMapApp {
     this.features = this.features.filter((f) => !idsToDel.has(f.id));
     this.selectedId = null;
     this.selectedIds = [];
+    this._updateDescriptionPanel();
+    this.render();
+  }
+
+  copySelected() {
+    const ids = this.selectedIds.length ? this.selectedIds : this.selectedId ? [this.selectedId] : [];
+    if (ids.length === 0) return;
+    const idSet = new Set(ids);
+    const chosen = this.features.filter((f) => idSet.has(f.id));
+    if (chosen.length === 0) return;
+    this.clipboard = chosen.map((f) => JSON.parse(JSON.stringify(f)));
+    this.pasteCount = 0;
+    this._updateDescriptionPanel();
+  }
+
+  pasteClipboard() {
+    if (!this.clipboard || this.clipboard.length === 0) return;
+    this.cancelActiveDraw();
+
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const f of this.clipboard) {
+      if (f.points && f.points.length) {
+        for (const p of f.points) {
+          if (p.x < minX) minX = p.x;
+          if (p.y < minY) minY = p.y;
+          if (p.x > maxX) maxX = p.x;
+          if (p.y > maxY) maxY = p.y;
+        }
+      } else {
+        const hw = (f.w || 26) * 0.5;
+        const hh = (f.h || 14) * 0.5;
+        minX = Math.min(minX, f.x - hw);
+        maxX = Math.max(maxX, f.x + hw);
+        minY = Math.min(minY, f.y - hh);
+        maxY = Math.max(maxY, f.y + hh);
+      }
+    }
+
+    const cx = (minX + maxX) * 0.5;
+    const cy = (minY + maxY) * 0.5;
+    const sx = cx * this.zoom + this.panX;
+    const sy = cy * this.zoom + this.panY;
+    const step = Math.round(Math.max(18, Math.min(48, 28 / this.zoom)));
+    this.pasteCount += 1;
+
+    let dx;
+    let dy;
+    if (sx >= -40 && sx <= this.viewW + 40 && sy >= -40 && sy <= this.viewH + 40) {
+      dx = step * this.pasteCount;
+      dy = step * this.pasteCount;
+    } else {
+      const viewCenter = this.screenToWorld(this.viewW * 0.5, this.viewH * 0.5);
+      dx = Math.round(viewCenter.x - cx + step * (this.pasteCount - 1));
+      dy = Math.round(viewCenter.y - cy + step * (this.pasteCount - 1));
+    }
+
+    this.pushHistory();
+    const pastedIds = [];
+    for (const src of this.clipboard) {
+      const copy = JSON.parse(JSON.stringify(src));
+      copy.id = `f_${Date.now()}_${this.nextId++}`;
+      if (copy.props) {
+        delete copy.props.crossingRoadId;
+        delete copy.props.crossingWaterId;
+      }
+      if (copy.points && Array.isArray(copy.points)) {
+        copy.points = copy.points.map((p) => ({ x: Math.round(p.x + dx), y: Math.round(p.y + dy) }));
+      } else {
+        copy.x = Math.round(copy.x + dx);
+        copy.y = Math.round(copy.y + dy);
+      }
+      this.features.push(copy);
+      pastedIds.push(copy.id);
+    }
+
+    this.selectedIds = pastedIds;
+    this.selectedId = pastedIds[pastedIds.length - 1] || null;
+    if (this.activeTool !== 'select') {
+      this.activeTool = 'select';
+      this._syncToolHighlights();
+    }
     this._updateDescriptionPanel();
     this.render();
   }

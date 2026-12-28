@@ -4,8 +4,8 @@
  * dynamic water/coastlines, buildings, zones, boundaries, symbols, and halo typography.
  */
 
-import { drawPointSymbol } from './catalog.js?v=11';
-import { t } from './i18n.js?v=11';
+import { drawPointSymbol } from './catalog.js?v=13';
+import { t } from './i18n.js?v=13';
 import { traceLocalBuildingPath } from './buildingGeometry.js?v=5';
 
 const ROAD_HIERARCHY = {
@@ -1452,6 +1452,29 @@ export function getBridgeResizeHandle(f, zoom = 1) {
   };
 }
 
+export function getBuildingResizeHandles(f, zoom = 1) {
+  const rad = ((Number(f.props?.rotation) || 0) * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const hw = (f.w || 26) / 2 + 4 / zoom;
+  const hh = (f.h || 14) / 2 + 4 / zoom;
+  return [
+    [-1, -1],
+    [1, -1],
+    [1, 1],
+    [-1, 1]
+  ].map(([sx, sy]) => {
+    const lx = sx * hw;
+    const ly = sy * hh;
+    return {
+      sx,
+      sy,
+      x: f.x + lx * cos - ly * sin,
+      y: f.y + lx * sin + ly * cos
+    };
+  });
+}
+
 function drawRotateHandleControl(ctx, hh, stemLen, zoom) {
   ctx.setLineDash([]);
   ctx.beginPath();
@@ -1507,7 +1530,18 @@ function drawSelectionHighlight(ctx, f, zoom, showHandles = true) {
     if (showHandles) {
       drawRotateHandleControl(ctx, hh, stemLen, zoom);
 
-      if (f.type === 'sym_bridge') {
+      if (f.kind === 'building') {
+        const s = 8 / zoom;
+        ctx.fillStyle = '#ffffff';
+        ctx.strokeStyle = '#dd732c';
+        ctx.lineWidth = 1.8 / zoom;
+        for (const [sx, sy] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+          const cx = sx * hw;
+          const cy = sy * hh;
+          ctx.fillRect(cx - s / 2, cy - s / 2, s, s);
+          ctx.strokeRect(cx - s / 2, cy - s / 2, s, s);
+        }
+      } else if (f.type === 'sym_bridge') {
         const s = 9 / zoom;
         ctx.fillStyle = '#ffffff';
         ctx.strokeStyle = '#dd732c';
