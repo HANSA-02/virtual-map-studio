@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>가상 지도 제작기 — Korean Cartography Studio</title>
   <link rel="icon" type="image/svg+xml" href="assets/logo.svg" />
-  <link rel="stylesheet" href="css/styles.css?v=10" />
+  <link rel="stylesheet" href="css/styles.css?v=15" />
 </head>
 <body>
   <div id="app">
@@ -203,6 +203,14 @@
               <button id="btn-cancel-draw" class="hud-btn cancel" data-i18n="hudCancel">취소</button>
             </div>
 
+            <!-- Post-Draw Steep Grade Prompt (Convert steep spans to viaduct/bridge) -->
+            <div class="grade-prompt-bar hidden" id="grade-prompt-bar">
+              <span class="grade-prompt-dot"></span>
+              <span id="grade-prompt-text"></span>
+              <button id="btn-prompt-viaduct" class="hud-btn viaduct-btn" data-i18n="promptConvertViaduct">고가로 처리</button>
+              <button id="btn-prompt-dismiss" class="hud-btn cancel" data-i18n="promptDismiss">유지 (닫기)</button>
+            </div>
+
             <!-- Top-Left Canvas Controls (Zoom & Cursor Telemetry) -->
             <div class="canvas-overlay-tl">
               <div class="zoom-controls">
@@ -298,6 +306,6 @@
     </div>
   </div>
 
-  <script type="module" src="js/app.js?v=14"></script>
+  <script type="module" src="js/app.js?v=15"></script>
 </body>
 </html>

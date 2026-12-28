@@ -1151,6 +1151,46 @@ input, select, textarea {
   background: #6c7c96;
 }
 
+.hud-btn.viaduct-btn {
+  background: #dc2626;
+}
+
+.hud-btn.viaduct-btn:hover {
+  background: #b91c1c;
+}
+
+.grade-prompt-bar {
+  position: absolute;
+  top: 48px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: rgba(30, 41, 59, 0.95);
+  border: 1.5px solid #ef4444;
+  color: #ffffff;
+  padding: 7px 13px;
+  border-radius: 999px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  box-shadow: var(--shadow-md);
+  z-index: 14;
+  white-space: nowrap;
+}
+
+.grade-prompt-bar.hidden {
+  display: none;
+}
+
+.grade-prompt-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #ef4444;
+  box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.35);
+}
+
 .hud-mode-group {
   display: inline-flex;
   background: rgba(255, 255, 255, 0.14);

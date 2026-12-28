@@ -1,10 +1,10 @@
-import { CATEGORIES, SYMBOL_CATALOG, SYMBOL_MAP, SUBWAY_COLORS, UNOPENED_ELIGIBLE_TYPES, drawSymbolThumbnail } from './catalog.js?v=14';
+import { CATEGORIES, SYMBOL_CATALOG, SYMBOL_MAP, SUBWAY_COLORS, UNOPENED_ELIGIBLE_TYPES, drawSymbolThumbnail } from './catalog.js?v=15';
 import { TerrainEngine } from './terrain.js?v=9';
-import { renderMapScene, computeScaleBarInfo, flattenCurvePoints, getBuildingRotateHandle, getBridgeHalfSize, getBridgeResizeHandle, getBuildingResizeHandles, getBridgeBendHandle } from './renderer.js?v=14';
+import { renderMapScene, computeScaleBarInfo, flattenCurvePoints, getBuildingRotateHandle, getBridgeHalfSize, getBridgeResizeHandle, getBuildingResizeHandles, getBridgeBendHandle } from './renderer.js?v=15';
 import { buildSampleMap } from './sampleMap.js?v=3';
-import { getLang, setLang, t, getSymbolText } from './i18n.js?v=14';
+import { getLang, setLang, t, getSymbolText } from './i18n.js?v=15';
 import { BUILDING_SHAPES, findOverlappingBuildingCluster, mergeBuildings, isPointInBuilding } from './buildingGeometry.js?v=3';
-import { ROAD_GRADE_STANDARDS, ROAD_DECK_WIDTHS, evaluateRoadSegmentGrade } from './grade.js?v=10';
+import { ROAD_GRADE_STANDARDS, ROAD_DECK_WIDTHS, evaluateRoadSegmentGrade, evaluateRoadGradeSpans, mergeBridgeSpans } from './grade.js?v=15';
 import {
   detectExternalFileKind,
   decodePngHeightmap,
@@ -122,6 +122,10 @@ class VirtualMapApp {
       btnHudUnopened: document.getElementById('btn-hud-unopened'),
       btnHudTunnel: document.getElementById('btn-hud-tunnel'),
       btnHudGrade: document.getElementById('btn-hud-grade'),
+      gradePromptBar: document.getElementById('grade-prompt-bar'),
+      gradePromptText: document.getElementById('grade-prompt-text'),
+      btnPromptViaduct: document.getElementById('btn-prompt-viaduct'),
+      btnPromptDismiss: document.getElementById('btn-prompt-dismiss'),
       scaleRatioText: document.getElementById('scale-ratio-text'),
       scaleSegments: document.getElementById('scale-segments'),
       scaleLabels: document.getElementById('scale-labels'),
@@ -353,6 +357,15 @@ class VirtualMapApp {
     });
     this.dom.btnHudGrade.addEventListener('click', () => {
       this._setGradeLimitEnabled(!this.gradeLimitEnabled);
+    });
+    this.dom.btnPromptViaduct.addEventListener('click', () => {
+      if (this._promptFeature) {
+        this.convertSteepSpansToViaduct(this._promptFeature);
+      }
+      this._hideGradePrompt();
+    });
+    this.dom.btnPromptDismiss.addEventListener('click', () => {
+      this._hideGradePrompt();
     });
 
     // Canvas Mouse / Wheel / Keyboard Events
@@ -618,6 +631,41 @@ class VirtualMapApp {
         card.appendChild(form);
         if (UNOPENED_ELIGIBLE_TYPES.has(selectedFeature.type)) {
           card.appendChild(this._buildZOrderControl(selectedFeature));
+          if (this.gradeLimitEnabled && !selectedFeature.props?.tunnel) {
+            const dense = flattenCurvePoints(selectedFeature.points, selectedFeature.props?.smooth !== false, 16);
+            const cum = computeCumulativeArcLength(dense);
+            const gradeInfo = evaluateRoadGradeSpans(this.terrain, selectedFeature, dense, cum);
+            if (gradeInfo.steepSpans.length > 0) {
+              const vBtn = document.createElement('button');
+              vBtn.type = 'button';
+              vBtn.className = 'prop-btn';
+              vBtn.style.background = '#fee2e2';
+              vBtn.style.borderColor = '#ef4444';
+              vBtn.style.color = '#991b1b';
+              vBtn.textContent = t('propSteepAction', { n: gradeInfo.steepSpans.length });
+              vBtn.addEventListener('click', () => this.convertSteepSpansToViaduct(selectedFeature));
+              const vRow = document.createElement('div');
+              vRow.className = 'prop-actions';
+              vRow.appendChild(vBtn);
+              card.appendChild(vRow);
+            }
+          }
+          if (selectedFeature.props?.bridgeSpans?.length > 0) {
+            const clrBtn = document.createElement('button');
+            clrBtn.type = 'button';
+            clrBtn.className = 'prop-btn';
+            clrBtn.textContent = t('propClearBridgeSpans');
+            clrBtn.addEventListener('click', () => {
+              this.pushHistory();
+              delete selectedFeature.props.bridgeSpans;
+              this._updateDescriptionPanel();
+              this.render();
+            });
+            const clrRow = document.createElement('div');
+            clrRow.className = 'prop-actions';
+            clrRow.appendChild(clrBtn);
+            card.appendChild(clrRow);
+          }
           if (selectedFeature.props?.tunnel && this._isSubRiverTunnel(selectedFeature)) {
             const subBtn = document.createElement('button');
             subBtn.type = 'button';
@@ -1670,6 +1718,8 @@ class VirtualMapApp {
           nextProps.rotation = snap.rotDeg;
           nextProps.bend = snap.bend;
           nextProps.width = snap.width;
+          nextProps.attachedRoadId = snap.feature.id;
+          nextProps.attachedSHit = snap.sHit;
           if (nextProps.length == null || nextProps.length === 22) {
             nextProps.length = snap.length;
           }
@@ -1753,26 +1803,6 @@ class VirtualMapApp {
         const targetPt = snap ? { x: snap.x, y: snap.y } : wpt;
 
         if (Math.hypot(last.x - targetPt.x, last.y - targetPt.y) > 4 / this.zoom) {
-          if (
-            this.activeDraw.mode === 'line' &&
-            UNOPENED_ELIGIBLE_TYPES.has(this.activeDraw.type) &&
-            this.gradeLimitEnabled &&
-            !this.activeDraw.tunnel
-          ) {
-            const startElev =
-              this.activeDraw.points.length === 1 ? this.activeDraw.startSnap?.elev ?? null : null;
-            const check = evaluateRoadSegmentGrade(this.terrain, this.activeDraw.type, last, targetPt, {
-              gradeLimitEnabled: true,
-              isTunnel: false,
-              startElev,
-              endElev: snap?.elev ?? null
-            });
-            if (!check.allowed) {
-              this.dom.drawHudText.textContent = t('gradeBlockedMsg', { pct: check.effectiveGradePct, max: check.maxGrade });
-              this.render();
-              return;
-            }
-          }
           this.activeDraw.points.push(targetPt);
           this.activeDraw.endSnap = snap || null;
         }
@@ -1896,8 +1926,25 @@ class VirtualMapApp {
         const ly = Math.abs(-dx * Math.sin(rad) + dy * Math.cos(rad));
         const bend = Number(f.props?.bend) || 0;
         if (!f.props) f.props = {};
-        f.props.length = Math.max(8, Math.min(200, Math.round(lx * 2)));
-        f.props.width = Math.max(4, Math.min(100, Math.round((ly - 3 - Math.max(0, bend)) * 2)));
+        const nextLen = Math.max(8, Math.min(200, Math.round(lx * 2)));
+        const nextWid = Math.max(4, Math.min(100, Math.round((ly - 3 - Math.max(0, bend)) * 2)));
+        f.props.length = nextLen;
+        f.props.width = nextWid;
+        // Re-align along attached curved road if placed on a road
+        if (f.props.attachedRoadId && f.props.attachedSHit != null) {
+          const road = this.features.find((rf) => rf.id === f.props.attachedRoadId);
+          if (road && road.points?.length >= 2) {
+            const pts = flattenCurvePoints(road.points, road.props?.smooth !== false, 16);
+            const cum = computeCumulativeArcLength(pts);
+            const sp = computeCurveBridgeSpan(pts, cum, f.props.attachedSHit - nextLen * 0.5, f.props.attachedSHit + nextLen * 0.5);
+            f.x = sp.x;
+            f.y = sp.y;
+            f.props.rotation = sp.rotDeg;
+            f.props.bend = sp.bend;
+            this._syncRotationInput(sp.rotDeg);
+            this._syncBridgeBendInput(sp.bend);
+          }
+        }
         this._syncBridgeSizeInputs(f.props.length, f.props.width);
       } else if (this.dragState.type === 'vertex') {
         let nextPt = { x: wpt.x, y: wpt.y };
@@ -2419,9 +2466,56 @@ class VirtualMapApp {
     this._updateDescriptionPanel();
   }
 
+  _showGradePrompt(feature, gradeInfo) {
+    this._promptFeature = feature;
+    this.dom.gradePromptText.textContent = t('gradePromptQuestion', { pct: gradeInfo.maxGradePct });
+    this.dom.gradePromptBar.classList.remove('hidden');
+  }
+
+  _hideGradePrompt() {
+    this._promptFeature = null;
+    this.dom.gradePromptBar.classList.add('hidden');
+  }
+
+  convertSteepSpansToViaduct(roadFeature) {
+    if (!roadFeature || roadFeature.kind !== 'line' || !roadFeature.points?.length) return;
+    const dense = flattenCurvePoints(roadFeature.points, roadFeature.props?.smooth !== false, 16);
+    const cum = computeCumulativeArcLength(dense);
+    const info = evaluateRoadGradeSpans(this.terrain, roadFeature, dense, cum);
+    if (!info.steepSpans.length) return;
+
+    this.pushHistory();
+    if (!roadFeature.props) roadFeature.props = {};
+    roadFeature.props.bridgeSpans = mergeBridgeSpans(roadFeature.props.bridgeSpans || [], info.steepSpans);
+    this._updateDescriptionPanel();
+    this.render();
+  }
+
+  _checkRoadGradePrompt(feature) {
+    if (
+      !this.gradeLimitEnabled ||
+      !feature ||
+      feature.kind !== 'line' ||
+      feature.props?.tunnel ||
+      !UNOPENED_ELIGIBLE_TYPES.has(feature.type)
+    ) {
+      this._hideGradePrompt();
+      return;
+    }
+    const dense = flattenCurvePoints(feature.points, feature.props?.smooth !== false, 16);
+    const cum = computeCumulativeArcLength(dense);
+    const info = evaluateRoadGradeSpans(this.terrain, feature, dense, cum);
+    if (info.steepSpans.length > 0) {
+      this._showGradePrompt(feature, info);
+    } else {
+      this._hideGradePrompt();
+    }
+  }
+
   _setGradeLimitEnabled(enabled) {
     this.gradeLimitEnabled = !!enabled;
     this.dom.btnHudGrade.classList.toggle('grade-active', this.gradeLimitEnabled);
+    if (!this.gradeLimitEnabled) this._hideGradePrompt();
     this._updateDescriptionPanel();
     this.render();
   }
@@ -2578,6 +2672,7 @@ class VirtualMapApp {
         this._autoPlaceSpanBridges(f);
         this.selectedId = f.id;
         this.selectedIds = [f.id];
+        this._checkRoadGradePrompt(f);
         this._updateDescriptionPanel();
       } else if (added.length > 0 && splitSegment) {
         this.pushHistory();
@@ -2600,6 +2695,7 @@ class VirtualMapApp {
         this._autoPlaceSpanBridges(feat);
         this.selectedId = feat.id;
         this.selectedIds = [feat.id];
+        this._checkRoadGradePrompt(feat);
         this._updateDescriptionPanel();
       }
       this.activeDraw = null;
@@ -2639,6 +2735,7 @@ class VirtualMapApp {
       this._autoPlaceSpanBridges(feat);
       this.selectedId = feat.id;
       this.selectedIds = [feat.id];
+      this._checkRoadGradePrompt(feat);
       this._updateDescriptionPanel();
     }
     this.activeDraw = null;
@@ -2806,29 +2903,12 @@ class VirtualMapApp {
 
       for (const [sA, sB] of spans) {
         if (sB - sA < 12) continue;
-        const sp = computeCurveBridgeSpan(dense, cum, sA - 4, sB + 4);
-        const hasNearby =
-          this.features.some((b) => b.type === 'sym_bridge' && Math.hypot(b.x - sp.x, b.y - sp.y) < 24) ||
-          created.some((b) => Math.hypot(b.x - sp.x, b.y - sp.y) < 24);
-        if (hasNearby) continue;
-
-        const bridge = {
-          id: `f_${Date.now()}_${this.nextId++}`,
-          kind: 'point',
-          type: 'sym_bridge',
-          x: sp.x,
-          y: sp.y,
-          props: {
-            label: '',
-            rotation: sp.rotDeg,
-            length: sp.length,
-            width,
-            bend: sp.bend,
-            autoValleyBridge: true
-          }
-        };
-        this.features.push(bridge);
-        created.push(bridge);
+        const t0 = Math.max(0, (sA - 4) / totalLen);
+        const t1 = Math.min(1, (sB + 4) / totalLen);
+        if (t1 - t0 <= 0.01) continue;
+        if (!roadFeature.props) roadFeature.props = {};
+        roadFeature.props.bridgeSpans = mergeBridgeSpans(roadFeature.props.bridgeSpans || [], [{ t0, t1 }]);
+        created.push({ t0, t1 });
       }
     }
     return created;
@@ -3242,6 +3322,7 @@ class VirtualMapApp {
           const sp = computeCurveBridgeSpan(pts, cum, sHit - spanLen * 0.5, sHit + spanLen * 0.5);
           best = {
             ...sp,
+            sHit,
             width: ROAD_DECK_WIDTHS[f.type] || 10,
             color: '#0284c7',
             feature: f
@@ -3752,6 +3833,7 @@ class VirtualMapApp {
         brushCursor: this.brushCursor,
         terrainLineStart: this.terrainLineStart,
         gradeCheck,
+        gradeLimitEnabled: this.gradeLimitEnabled,
         activeTool: this.activeTool
       },
       {
@@ -3832,16 +3914,16 @@ function computeCurveBridgeSpan(dense, cum, sA, sB) {
   const cdx = pB.x - pA.x;
   const cdy = pB.y - pA.y;
   const chordLen = Math.max(8, Math.hypot(cdx, cdy));
-  let rotDeg = Math.round((Math.atan2(cdy, cdx) * 180) / Math.PI);
+  let rotDeg = Number(((Math.atan2(cdy, cdx) * 180) / Math.PI).toFixed(2));
   if (rotDeg > 180) rotDeg -= 360;
   if (rotDeg < -180) rotDeg += 360;
   const nx = -cdy / chordLen;
   const ny = cdx / chordLen;
-  const bend = Math.round((pMid.x - mx) * nx + (pMid.y - my) * ny);
+  const bend = Number(((pMid.x - mx) * nx + (pMid.y - my) * ny).toFixed(1));
   return {
-    x: Math.round(mx),
-    y: Math.round(my),
-    length: Math.max(18, Math.min(160, Math.round(chordLen))),
+    x: Number(mx.toFixed(1)),
+    y: Number(my.toFixed(1)),
+    length: Math.max(18, Math.min(180, Math.round(chordLen))),
     rotDeg,
     bend
   };

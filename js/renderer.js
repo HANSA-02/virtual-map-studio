@@ -4,9 +4,10 @@
  * dynamic water/coastlines, buildings, zones, boundaries, symbols, and halo typography.
  */
 
-import { drawPointSymbol } from './catalog.js?v=14';
-import { t } from './i18n.js?v=14';
+import { drawPointSymbol } from './catalog.js?v=15';
+import { t } from './i18n.js?v=15';
 import { traceLocalBuildingPath } from './buildingGeometry.js?v=5';
+import { evaluateRoadGradeSpans } from './grade.js?v=15';
 
 const ROAD_HIERARCHY = {
   road_major: 1,
@@ -284,8 +285,12 @@ export function renderMapScene(ctx, state, viewportInfo) {
     }
   }
 
-  // 10. Interactive Editor Overlays (selection, rubber-band drawing, brush ring)
+  // 10. Interactive Editor Overlays (steep grade warnings, selection, rubber-band drawing, brush ring)
   if (!isExport) {
+    if (layers.roads && state.gradeLimitEnabled) {
+      drawSteepRoadWarnings(ctx, features, terrain, zoom);
+    }
+
     const selList = state.selectedIds?.length ? state.selectedIds : selectedId ? [selectedId] : [];
     const showHandles = selList.length === 1;
     for (const id of selList) {
@@ -976,6 +981,154 @@ function drawRoadPassGroup(ctx, roads, isUnopened) {
   ctx.restore();
 }
 
+function computeCumArc(dense) {
+  const cum = [0];
+  for (let i = 1; i < dense.length; i++) {
+    cum.push(cum[i - 1] + Math.hypot(dense[i].x - dense[i - 1].x, dense[i].y - dense[i - 1].y));
+  }
+  return cum;
+}
+
+function sliceArcPoints(dense, cum, sStart, sEnd) {
+  const total = cum[cum.length - 1] || 0;
+  const sA = Math.max(0, Math.min(total, sStart));
+  const sB = Math.max(sA, Math.min(total, sEnd));
+  const sampleAt = (target) => {
+    for (let i = 0; i < cum.length - 1; i++) {
+      if (target <= cum[i + 1] || i === cum.length - 2) {
+        const span = cum[i + 1] - cum[i];
+        const t = span > 1e-6 ? Math.max(0, Math.min(1, (target - cum[i]) / span)) : 0;
+        return {
+          x: dense[i].x + (dense[i + 1].x - dense[i].x) * t,
+          y: dense[i].y + (dense[i + 1].y - dense[i].y) * t
+        };
+      }
+    }
+    return dense[dense.length - 1];
+  };
+  const out = [sampleAt(sA)];
+  for (let i = 1; i < dense.length - 1; i++) {
+    if (cum[i] > sA + 0.5 && cum[i] < sB - 0.5) out.push(dense[i]);
+  }
+  out.push(sampleAt(sB));
+  return out;
+}
+
+function drawRoadBridgeSpans(ctx, feature) {
+  const spans = feature.props?.bridgeSpans;
+  if (!Array.isArray(spans) || spans.length === 0) return;
+  const pts = feature._fullPoints || feature.points;
+  const smooth = feature._fullSmooth != null ? feature._fullSmooth : feature.props?.smooth !== false;
+  const dense = flattenCurvePoints(pts, smooth, 18);
+  if (dense.length < 2) return;
+  const cum = computeCumArc(dense);
+  const totalLen = cum[cum.length - 1];
+  if (totalLen < 6) return;
+
+  const st = ROAD_STYLES[feature.type];
+  const halfW = (st ? st.outerW * 0.5 : 2.6) + 1.4;
+
+  ctx.save();
+  ctx.strokeStyle = '#111827';
+  ctx.lineWidth = 1.9;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.setLineDash([]);
+
+  for (const sp of spans) {
+    const sA = Math.max(0, Number(sp.t0) || 0) * totalLen;
+    const sB = Math.min(1, Number(sp.t1) || 0) * totalLen;
+    if (sB - sA < 4) continue;
+    const spanDense = sliceArcPoints(dense, cum, sA, sB);
+    if (spanDense.length < 2) continue;
+
+    const { left, right } = buildOffsetPolylines(spanDense, halfW);
+    const n = spanDense.length;
+    const t0x = spanDense[1].x - spanDense[0].x;
+    const t0y = spanDense[1].y - spanDense[0].y;
+    const l0 = Math.hypot(t0x, t0y) || 1;
+    const u0x = t0x / l0;
+    const u0y = t0y / l0;
+    const n0x = -u0y;
+    const n0y = u0x;
+
+    const t1x = spanDense[n - 1].x - spanDense[n - 2].x;
+    const t1y = spanDense[n - 1].y - spanDense[n - 2].y;
+    const l1 = Math.hypot(t1x, t1y) || 1;
+    const u1x = t1x / l1;
+    const u1y = t1y / l1;
+    const n1x = -u1y;
+    const n1y = u1x;
+
+    const wf = 3.5;
+    const fh = Math.min(4.2, Math.max(2, halfW * 0.4));
+
+    ctx.beginPath();
+    // Left parapet (locked to road's left edge + wing flares)
+    ctx.moveTo(left[0].x - u0x * wf + n0x * fh, left[0].y - u0y * wf + n0y * fh);
+    ctx.lineTo(left[0].x, left[0].y);
+    for (let i = 1; i < n; i++) ctx.lineTo(left[i].x, left[i].y);
+    ctx.lineTo(left[n - 1].x + u1x * wf + n1x * fh, left[n - 1].y + u1y * wf + n1y * fh);
+
+    // Right parapet (locked to road's right edge + wing flares)
+    ctx.moveTo(right[0].x - u0x * wf - n0x * fh, right[0].y - u0y * wf - n0y * fh);
+    ctx.lineTo(right[0].x, right[0].y);
+    for (let i = 1; i < n; i++) ctx.lineTo(right[i].x, right[i].y);
+    ctx.lineTo(right[n - 1].x + u1x * wf - n1x * fh, right[n - 1].y + u1y * wf - n1y * fh);
+    ctx.stroke();
+
+    if (sp.label) {
+      const mid = getPolylineMidpoint(spanDense);
+      drawHaloText(ctx, sp.label, mid.x, mid.y - (halfW + 10), '#111827', 11.5, '700');
+    }
+  }
+  ctx.restore();
+}
+
+function drawSteepRoadWarnings(ctx, features, terrain, zoom) {
+  for (const f of features) {
+    if (f.kind !== 'line' || f.props?.tunnel || !f.points || f.points.length < 2) continue;
+    if (!ROAD_STYLES[f.type] && !f.type?.startsWith('rail_')) continue;
+    const dense = flattenCurvePoints(f.points, f.props?.smooth !== false, 16);
+    const cum = computeCumArc(dense);
+    const totalLen = cum[cum.length - 1] || 0;
+    if (totalLen < 12) continue;
+
+    const { steepSpans } = evaluateRoadGradeSpans(terrain, f, dense, cum);
+    if (!steepSpans.length) continue;
+
+    const st = ROAD_STYLES[f.type];
+    const baseW = st ? st.outerW : 4;
+
+    ctx.save();
+    for (const sp of steepSpans) {
+      const seg = sliceArcPoints(dense, cum, sp.t0 * totalLen, sp.t1 * totalLen);
+      if (seg.length < 2) continue;
+
+      // Red warning glow + dashed center highlight directly along the steep curve span
+      ctx.strokeStyle = 'rgba(239, 68, 68, 0.48)';
+      ctx.lineWidth = baseW + 6 / zoom;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.setLineDash([]);
+      traceDensePoints(ctx, seg);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#dc2626';
+      ctx.lineWidth = 2.6 / zoom;
+      ctx.setLineDash([7 / zoom, 5 / zoom]);
+      traceDensePoints(ctx, seg);
+      ctx.stroke();
+
+      const mid = getPolylineMidpoint(seg);
+      ctx.setLineDash([]);
+      const lbl = t('gradeWarnBadge', { pct: sp.maxPct });
+      drawHaloText(ctx, lbl, mid.x, mid.y - (baseW * 0.5 + 11 / zoom), '#dc2626', 11 / zoom, '700');
+    }
+    ctx.restore();
+  }
+}
+
 function drawSurfaceTransportation(ctx, features) {
   const surfaceLines = features.filter(
     (f) => f.kind === 'line' && !f.props?.tunnel && f.points?.length >= 2 && (ROAD_STYLES[f.type] || f.type?.startsWith('rail_'))
@@ -992,7 +1145,7 @@ function drawSurfaceTransportation(ctx, features) {
     const sz = Number(f.props?.startZ ?? f.props?.zLevel) || 0;
     const ez = Number(f.props?.endZ ?? f.props?.zLevel) || 0;
     if (sz === ez) {
-      pushToBucket(sz, { ...f, _drawLabel: true, _fullPoints: f.points });
+      pushToBucket(sz, { ...f, _drawLabel: true, _fullPoints: f.points, _fullSmooth: f.props?.smooth !== false });
     } else {
       const dense = flattenCurvePoints(f.points, f.props?.smooth !== false, 16);
       const mid = Math.max(1, Math.floor(dense.length / 2));
@@ -1007,7 +1160,8 @@ function drawSurfaceTransportation(ctx, features) {
         points: dense.slice(mid),
         props: { ...f.props, smooth: false },
         _drawLabel: true,
-        _fullPoints: f.points
+        _fullPoints: f.points,
+        _fullSmooth: f.props?.smooth !== false
       });
     }
   }
@@ -1023,6 +1177,12 @@ function drawSurfaceTransportation(ctx, features) {
     if (roads.length > 0) {
       drawRoadPassGroup(ctx, roads.filter((r) => !!r.props?.unopened), true);
       drawRoadPassGroup(ctx, roads.filter((r) => !r.props?.unopened), false);
+
+      for (const r of roads) {
+        if (r._drawLabel && r.props?.bridgeSpans?.length) {
+          drawRoadBridgeSpans(ctx, r);
+        }
+      }
 
       ctx.save();
       for (const r of roads) {
@@ -1046,6 +1206,9 @@ function drawSurfaceTransportation(ctx, features) {
     for (const f of inLevel) {
       if (f.type && f.type.startsWith('rail_')) {
         drawRailway(ctx, f);
+        if (f._drawLabel && f.props?.bridgeSpans?.length) {
+          drawRoadBridgeSpans(ctx, f);
+        }
       }
     }
   }
@@ -1660,7 +1823,7 @@ function drawActivePreview(ctx, activeDraw, hoverWorld, zoom, gradeCheck = null)
       let msg;
       let msgCol = '#15803d';
       if (gradeCheck.blocked) {
-        msg = t('gradeBlockedMsg', { pct: gradeCheck.effectiveGradePct, max: gradeCheck.maxGrade });
+        msg = t('gradeSteepPreviewMsg', { pct: gradeCheck.effectiveGradePct, max: gradeCheck.maxGrade });
         msgCol = '#dc2626';
       } else if (gradeCheck.needsBridge) {
         msg = t('gradeBridgeMsg', { pct: gradeCheck.gradePct });
@@ -1677,18 +1840,6 @@ function drawActivePreview(ctx, activeDraw, hoverWorld, zoom, gradeCheck = null)
       ctx.strokeText(msg, hoverWorld.x, hoverWorld.y - 14 / zoom);
       ctx.fillStyle = msgCol;
       ctx.fillText(msg, hoverWorld.x, hoverWorld.y - 14 / zoom);
-
-      if (gradeCheck.blocked) {
-        const r = 6 / zoom;
-        ctx.strokeStyle = '#dc2626';
-        ctx.lineWidth = 2.2 / zoom;
-        ctx.beginPath();
-        ctx.moveTo(hoverWorld.x - r, hoverWorld.y - r);
-        ctx.lineTo(hoverWorld.x + r, hoverWorld.y + r);
-        ctx.moveTo(hoverWorld.x + r, hoverWorld.y - r);
-        ctx.lineTo(hoverWorld.x - r, hoverWorld.y + r);
-        ctx.stroke();
-      }
     }
   }
 

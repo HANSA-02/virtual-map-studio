@@ -185,3 +185,113 @@ export function evaluateRoadSegmentGrade(terrain, typeId, p1, p2, options = {}) 
     maxBump: Math.round(maxBump)
   };
 }
+
+function sampleCurvePointAt(dense, cum, target) {
+  const maxS = cum[cum.length - 1] || 0;
+  const clamped = Math.max(0, Math.min(maxS, target));
+  for (let i = 0; i < cum.length - 1; i++) {
+    if (clamped <= cum[i + 1] || i === cum.length - 2) {
+      const span = cum[i + 1] - cum[i];
+      const t = span > 1e-6 ? Math.max(0, Math.min(1, (clamped - cum[i]) / span)) : 0;
+      return {
+        x: dense[i].x + (dense[i + 1].x - dense[i].x) * t,
+        y: dense[i].y + (dense[i + 1].y - dense[i].y) * t
+      };
+    }
+  }
+  return dense[dense.length - 1];
+}
+
+/**
+ * Evaluate terrain grade along a finished (or previewed) curved road polyline
+ * and return normalized [t0, t1] spans where ground grade exceeds allowed road limit.
+ */
+export function evaluateRoadGradeSpans(terrain, roadFeature, dense, cum) {
+  if (!terrain || !roadFeature || !ROAD_GRADE_STANDARDS[roadFeature.type] || roadFeature.props?.tunnel) {
+    return { maxGradePct: 0, limitPct: 100, steepSpans: [] };
+  }
+  const totalLen = cum[cum.length - 1] || 0;
+  if (totalLen < 12) return { maxGradePct: 0, limitPct: 100, steepSpans: [] };
+
+  const bridges = Array.isArray(roadFeature.props?.bridgeSpans) ? roadFeature.props.bridgeSpans : [];
+  const stepPx = Math.max(18, Math.min(34, totalLen / 8));
+  const steps = Math.max(4, Math.ceil(totalLen / stepPx));
+  const mPerPx = 1000 / Math.max(1, terrain.pxPerKm);
+
+  const rawSteep = [];
+  let maxGradePct = 0;
+  let refLimit = ROAD_GRADE_STANDARDS[roadFeature.type].flat;
+
+  let prevPt = sampleCurvePointAt(dense, cum, 0);
+  let prevE = terrain.sampleElevation(prevPt.x, prevPt.y);
+
+  for (let i = 1; i <= steps; i++) {
+    const t0 = (i - 1) / steps;
+    const t1 = i / steps;
+    const s0 = t0 * totalLen;
+    const s1 = t1 * totalLen;
+    const curPt = sampleCurvePointAt(dense, cum, s1);
+    const curE = terrain.sampleElevation(curPt.x, curPt.y);
+
+    const tMid = (t0 + t1) * 0.5;
+    const insideBridge = bridges.some((sp) => tMid >= sp.t0 - 0.01 && tMid <= sp.t1 + 0.01);
+
+    if (!insideBridge) {
+      const distM = Math.max(1, (s1 - s0) * mPerPx);
+      const pct = (Math.abs(curE - prevE) / distM) * 100;
+      const maxRelElev = Math.max(prevE, curE) - terrain.seaLevel;
+      const { limit } = getRoadGradeLimit(roadFeature.type, maxRelElev);
+      if (pct > limit + 0.05) {
+        if (pct > maxGradePct) {
+          maxGradePct = pct;
+          refLimit = limit;
+        }
+        rawSteep.push({ t0, t1, maxPct: pct, limit });
+      }
+    }
+
+    prevPt = curPt;
+    prevE = curE;
+  }
+
+  // Merge adjacent / closely spaced steep intervals cleanly
+  const steepSpans = [];
+  for (const seg of rawSteep) {
+    const last = steepSpans[steepSpans.length - 1];
+    if (last && seg.t0 - last.t1 <= 0.055) {
+      last.t1 = seg.t1;
+      last.maxPct = Math.max(last.maxPct, seg.maxPct);
+      last.limit = Math.min(last.limit, seg.limit);
+    } else {
+      steepSpans.push({ ...seg });
+    }
+  }
+
+  return {
+    maxGradePct: Number(maxGradePct.toFixed(1)),
+    limitPct: refLimit,
+    steepSpans: steepSpans.map((sp) => ({
+      t0: Number(Math.max(0, sp.t0).toFixed(4)),
+      t1: Number(Math.min(1, sp.t1).toFixed(4)),
+      maxPct: Number(sp.maxPct.toFixed(1)),
+      limit: sp.limit
+    }))
+  };
+}
+
+export function mergeBridgeSpans(existing = [], additions = []) {
+  const all = [...existing, ...additions]
+    .filter((sp) => sp && Number.isFinite(sp.t0) && Number.isFinite(sp.t1) && sp.t1 > sp.t0)
+    .map((sp) => ({ t0: Math.max(0, sp.t0), t1: Math.min(1, sp.t1) }))
+    .sort((a, b) => a.t0 - b.t0);
+  const out = [];
+  for (const sp of all) {
+    const prev = out[out.length - 1];
+    if (prev && sp.t0 - prev.t1 <= 0.03) {
+      prev.t1 = Math.max(prev.t1, sp.t1);
+    } else {
+      out.push({ ...sp });
+    }
+  }
+  return out;
+}
