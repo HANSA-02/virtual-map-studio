@@ -1730,6 +1730,11 @@ class VirtualMapApp {
       else this.undo();
       return;
     }
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'm') {
+      e.preventDefault();
+      this.mergeShortcut();
+      return;
+    }
     if (e.key === 'Enter' && this.activeDraw) {
       this.finishActiveDraw();
     } else if (e.key === 'Escape' && this.activeDraw) {
@@ -1913,6 +1918,27 @@ class VirtualMapApp {
     this.selectedIds = [];
     this._updateDescriptionPanel();
     this.render();
+  }
+
+  mergeShortcut() {
+    // Case 1: 2+ buildings multi-selected
+    if (this.selectedIds.length >= 2) {
+      const selectedBuildings = this.selectedIds
+        .map((id) => this.features.find((f) => f.id === id))
+        .filter((f) => f && f.kind === 'building');
+      if (selectedBuildings.length >= 2) {
+        this.mergeBuildingList(selectedBuildings);
+        return;
+      }
+    }
+    // Case 2: 1 building selected -> merge overlapping/touching cluster
+    const sel = this.selectedId ? this.features.find((f) => f.id === this.selectedId) : null;
+    if (sel && sel.kind === 'building') {
+      const cluster = findOverlappingBuildingCluster(sel, this.features);
+      if (cluster.length >= 2) {
+        this.mergeBuildingList(cluster);
+      }
+    }
   }
 
   mergeBuildingList(buildings) {

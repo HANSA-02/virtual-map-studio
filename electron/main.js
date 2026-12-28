@@ -103,7 +103,11 @@ function setupMenu() {
     },
     {
       label: 'Window',
-      submenu: [{ role: 'minimize' }, { role: 'zoom' }, ...(isMac ? [{ role: 'front' }] : [{ role: 'close' }])]
+      submenu: [
+        { label: 'Minimize', click: () => mainWindow?.minimize() },
+        { role: 'zoom' },
+        ...(isMac ? [{ role: 'front' }] : [{ role: 'close' }])
+      ]
     }
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
