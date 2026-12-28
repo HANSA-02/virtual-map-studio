@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>가상 지도 제작기 — Korean Cartography Studio</title>
   <link rel="icon" type="image/svg+xml" href="assets/logo.svg" />
-  <link rel="stylesheet" href="css/styles.css?v=18" />
+  <link rel="stylesheet" href="css/styles.css?v=19" />
 </head>
 <body>
   <div id="app">
@@ -80,6 +80,9 @@
           <option value="en">English</option>
           <option value="ja">日本語</option>
         </select>
+        <button id="btn-manual" class="top-btn" data-i18n="manualBtn" title="사용설명서">사용설명서</button>
+        <button id="btn-about" class="top-btn" data-i18n="aboutBtn" title="개발자 소개">개발자 소개</button>
+        <button id="btn-version-badge" class="version-badge" title="Virtual Map Studio Beta 0.1.0">Beta 0.1.0</button>
       </div>
     </header>
 
@@ -309,6 +312,67 @@
     </div>
   </div>
 
-  <script type="module" src="js/app.js?v=18"></script>
+  <!-- User Manual Modal -->
+  <div id="manual-modal" class="modal-backdrop hidden">
+    <div class="manual-modal-card">
+      <div class="modal-header">
+        <div class="modal-title-group">
+          <img src="assets/logo.svg" alt="" width="20" height="20" class="modal-header-logo" />
+          <span data-i18n="manualModalTitle">Virtual Map Studio 사용설명서</span>
+          <span class="modal-version-pill">Beta 0.1.0</span>
+        </div>
+        <button type="button" id="btn-close-manual" class="modal-close-x">✕</button>
+      </div>
+      <div id="manual-tabs" class="manual-tabs"></div>
+      <div id="manual-body" class="manual-body"></div>
+      <div class="modal-footer">
+        <span class="manual-footer-note" data-i18n="manualLead">지형 · 도로 · 교량 · 건물 · 외부 지도 연동 기능을 한눈에 확인하세요.</span>
+        <button type="button" id="btn-dismiss-manual" class="top-btn primary" data-i18n="close">닫기</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Developer Intro / About Modal -->
+  <div id="about-modal" class="modal-backdrop hidden">
+    <div class="about-modal-card">
+      <div class="modal-header">
+        <span data-i18n="aboutModalTitle">개발자 소개 · Virtual Map Studio</span>
+        <button type="button" id="btn-close-about" class="modal-close-x">✕</button>
+      </div>
+      <div class="about-body">
+        <div class="about-logo-frame">
+          <img src="assets/logo.svg" alt="Virtual Map Studio Logo" class="about-logo-img" width="88" height="88" />
+        </div>
+        <div class="about-title-block">
+          <h2 class="about-app-name">Virtual Map Studio</h2>
+          <div class="about-sub-row">
+            <span data-i18n="aboutSubtitle">가상 지형도·교통망 제작 스튜디오</span>
+            <span class="about-version-chip">Beta 0.1.0</span>
+          </div>
+        </div>
+        <div class="about-info-card">
+          <div class="about-info-row">
+            <span class="about-info-key" data-i18n="aboutDevLabel">개발자</span>
+            <span class="about-info-val" data-i18n="aboutDevName">루프트한사</span>
+          </div>
+          <div class="about-info-row">
+            <span class="about-info-key" data-i18n="aboutBlogLabel">블로그</span>
+            <a class="about-link" href="https://blog.naver.com/vodkamu" target="_blank" rel="noopener noreferrer">blog.naver.com/vodkamu</a>
+          </div>
+          <div class="about-info-row">
+            <span class="about-info-key" data-i18n="aboutRepoLabel">GitHub</span>
+            <a class="about-link" href="https://github.com/HANSA-02/virtual-map-studio" target="_blank" rel="noopener noreferrer">https://github.com/HANSA-02/virtual-map-studio</a>
+          </div>
+        </div>
+        <p class="about-tagline" data-i18n="aboutTagline">한국형 지형도 스타일의 가상 지도를 누구나 웹과 데스크톱에서 손쉽게 제작하고 공유할 수 있도록 개발했습니다.</p>
+        <div class="about-actions">
+          <button type="button" id="btn-open-manual-from-about" class="top-btn dark-outline" data-i18n="manualBtn">사용설명서</button>
+          <button type="button" id="btn-dismiss-about" class="top-btn primary" data-i18n="close">닫기</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="js/app.js?v=19"></script>
 </body>
 </html>

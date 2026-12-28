@@ -1,8 +1,9 @@
-import { CATEGORIES, SYMBOL_CATALOG, SYMBOL_MAP, SUBWAY_COLORS, UNOPENED_ELIGIBLE_TYPES, drawSymbolThumbnail } from './catalog.js?v=18';
+import { CATEGORIES, SYMBOL_CATALOG, SYMBOL_MAP, SUBWAY_COLORS, UNOPENED_ELIGIBLE_TYPES, drawSymbolThumbnail } from './catalog.js?v=19';
 import { TerrainEngine } from './terrain.js?v=9';
-import { renderMapScene, computeScaleBarInfo, flattenCurvePoints, getBuildingRotateHandle, getBridgeHalfSize, getBridgeResizeHandle, getBuildingResizeHandles, getBridgeBendHandle, getRoadShieldPose, getRoadLabelPose, getRoadLabelRotateHandle } from './renderer.js?v=18';
+import { renderMapScene, computeScaleBarInfo, flattenCurvePoints, getBuildingRotateHandle, getBridgeHalfSize, getBridgeResizeHandle, getBuildingResizeHandles, getBridgeBendHandle, getRoadShieldPose, getRoadLabelPose, getRoadLabelRotateHandle } from './renderer.js?v=19';
 import { buildSampleMap } from './sampleMap.js?v=3';
-import { getLang, setLang, t, getSymbolText } from './i18n.js?v=18';
+import { getLang, setLang, t, getSymbolText } from './i18n.js?v=19';
+import { renderManualModalContent } from './manualContent.js?v=19';
 import { BUILDING_SHAPES, findOverlappingBuildingCluster, mergeBuildings, isPointInBuilding } from './buildingGeometry.js?v=3';
 import { ROAD_GRADE_STANDARDS, ROAD_DECK_WIDTHS, evaluateRoadSegmentGrade, evaluateRoadGradeSpans, mergeBridgeSpans } from './grade.js?v=15';
 import {
@@ -33,6 +34,7 @@ class VirtualMapApp {
     // Editor Tool State
     this.activeCategory = 'all';
     this.activeTool = 'road_national'; // 'select' | 'pan' | 'eraser' | 'terrain-up' | 'terrain-down' | <symbolId>
+    this.manualTab = 'all';
     this.selectedId = null;
     this.selectedIds = [];
     this.activeDraw = null;
@@ -280,6 +282,36 @@ class VirtualMapApp {
       this.exportHeightmapPNG();
     });
 
+    // User Manual & Developer Intro Modals
+    const manualModal = document.getElementById('manual-modal');
+    const aboutModal = document.getElementById('about-modal');
+    const openManualModal = () => {
+      this._renderManualModal();
+      manualModal.classList.remove('hidden');
+    };
+    const closeManualModal = () => manualModal.classList.add('hidden');
+    const openAboutModal = () => aboutModal.classList.remove('hidden');
+    const closeAboutModal = () => aboutModal.classList.add('hidden');
+
+    document.getElementById('btn-manual').addEventListener('click', openManualModal);
+    document.getElementById('btn-close-manual').addEventListener('click', closeManualModal);
+    document.getElementById('btn-dismiss-manual').addEventListener('click', closeManualModal);
+    manualModal.addEventListener('click', (e) => {
+      if (e.target === manualModal) closeManualModal();
+    });
+
+    document.getElementById('btn-about').addEventListener('click', openAboutModal);
+    document.getElementById('btn-version-badge').addEventListener('click', openAboutModal);
+    document.getElementById('btn-close-about').addEventListener('click', closeAboutModal);
+    document.getElementById('btn-dismiss-about').addEventListener('click', closeAboutModal);
+    aboutModal.addEventListener('click', (e) => {
+      if (e.target === aboutModal) closeAboutModal();
+    });
+    document.getElementById('btn-open-manual-from-about').addEventListener('click', () => {
+      closeAboutModal();
+      openManualModal();
+    });
+
     // Drag & drop .vrmap or external map file onto viewport
     this.dom.viewport.addEventListener('dragover', (e) => {
       e.preventDefault();
@@ -518,7 +550,18 @@ class VirtualMapApp {
     this._renderSymbolGrid();
     this._updateDescriptionPanel();
     this._updateTelemetry(this.hoverWorld || { x: 0, y: 0 });
+    this._renderManualModal();
     this.render();
+  }
+
+  _renderManualModal() {
+    const bodyEl = document.getElementById('manual-body');
+    const tabsEl = document.getElementById('manual-tabs');
+    if (!bodyEl || !tabsEl) return;
+    renderManualModalContent(bodyEl, tabsEl, getLang(), this.manualTab, (nextTab) => {
+      this.manualTab = nextTab;
+      this._renderManualModal();
+    });
   }
 
   _renderCategoryTabs() {
@@ -2353,6 +2396,16 @@ class VirtualMapApp {
       const importModal = document.getElementById('import-modal');
       if (importModal && !importModal.classList.contains('hidden')) {
         importModal.classList.add('hidden');
+        return;
+      }
+      const manualModal = document.getElementById('manual-modal');
+      if (manualModal && !manualModal.classList.contains('hidden')) {
+        manualModal.classList.add('hidden');
+        return;
+      }
+      const aboutModal = document.getElementById('about-modal');
+      if (aboutModal && !aboutModal.classList.contains('hidden')) {
+        aboutModal.classList.add('hidden');
         return;
       }
       if (!this.dom.mapSizePopover.classList.contains('hidden')) {
