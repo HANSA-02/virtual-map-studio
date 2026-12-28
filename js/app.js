@@ -1834,6 +1834,30 @@ class VirtualMapApp {
   }
 
   _onKeyDown(e) {
+    if (e.key === 'Escape') {
+      if (document.activeElement && ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) {
+        document.activeElement.blur();
+      }
+      const importModal = document.getElementById('import-modal');
+      if (importModal && !importModal.classList.contains('hidden')) {
+        importModal.classList.add('hidden');
+        return;
+      }
+      if (!this.dom.mapSizePopover.classList.contains('hidden')) {
+        this.dom.mapSizePopover.classList.add('hidden');
+        return;
+      }
+      if (this.activeDraw || this.activeTool !== 'select') {
+        this._selectModeTool('select');
+      } else if (this.selectedId || this.selectedIds.length > 0) {
+        this.selectedId = null;
+        this.selectedIds = [];
+        this._updateDescriptionPanel();
+        this.render();
+      }
+      return;
+    }
+
     const tag = document.activeElement?.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
 
@@ -1855,9 +1879,6 @@ class VirtualMapApp {
     }
     if (e.key === 'Enter' && this.activeDraw) {
       this.finishActiveDraw();
-    } else if (e.key === 'Escape' && this.activeDraw) {
-      this.cancelActiveDraw();
-      this.render();
     } else if ((e.key === 'Delete' || e.key === 'Backspace') && this.selectedId) {
       this.deleteSelected();
     } else if (e.key.toLowerCase() === 'v') {
