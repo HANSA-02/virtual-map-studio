@@ -4,22 +4,24 @@
  * dynamic water/coastlines, buildings, zones, boundaries, symbols, and halo typography.
  */
 
-import { drawPointSymbol } from './catalog.js?v=9';
-import { t } from './i18n.js?v=9';
+import { drawPointSymbol } from './catalog.js?v=10';
+import { t } from './i18n.js?v=10';
 import { traceLocalBuildingPath } from './buildingGeometry.js?v=5';
 
 const ROAD_HIERARCHY = {
   road_major: 1,
   road_local: 2,
   road_national: 3,
+  road_expressway_oneway: 3.5,
   road_expressway: 4
 };
 
 const ROAD_STYLES = {
-  road_expressway: { outer: '#c25909', outerW: 11, inner: '#fde047', innerW: 7, center: '#d97706', centerW: 1.2 },
-  road_national:   { outer: '#d9530f', outerW: 8.5, inner: '#fed7aa', innerW: 5.2, center: null, centerW: 0 },
-  road_local:      { outer: '#c97a16', outerW: 6.5, inner: '#fef3c7', innerW: 3.8, center: null, centerW: 0 },
-  road_major:      { outer: '#7b8798', outerW: 4.5, inner: '#ffffff', innerW: 2.6, center: null, centerW: 0 }
+  road_expressway:        { outer: '#c25909', outerW: 11, inner: '#fde047', innerW: 7, center: '#d97706', centerW: 1.2 },
+  road_expressway_oneway: { outer: '#c25909', outerW: 6.2, inner: '#fde047', innerW: 3.6, center: null, centerW: 0 },
+  road_national:          { outer: '#d9530f', outerW: 8.5, inner: '#fed7aa', innerW: 5.2, center: null, centerW: 0 },
+  road_local:             { outer: '#c97a16', outerW: 6.5, inner: '#fef3c7', innerW: 3.8, center: null, centerW: 0 },
+  road_major:             { outer: '#7b8798', outerW: 4.5, inner: '#ffffff', innerW: 2.6, center: null, centerW: 0 }
 };
 
 /**
@@ -308,25 +310,29 @@ export function renderMapScene(ctx, state, viewportInfo) {
       ctx.restore();
     }
 
-    if (state.hoverEndpointSnap && !activeDraw) {
+    if (state.hoverEndpointSnap) {
       const ep = state.hoverEndpointSnap;
+      const isConnect = !!ep.isCrossType || !!activeDraw;
+      const ringCol = isConnect ? '#0284c7' : '#16a34a';
+      const fillCol = isConnect ? 'rgba(2, 132, 199, 0.22)' : 'rgba(22, 163, 74, 0.22)';
+      const txtCol = isConnect ? '#0369a1' : '#15803d';
       ctx.save();
       ctx.beginPath();
       ctx.arc(ep.x, ep.y, 9 / zoom, 0, Math.PI * 2);
-      ctx.fillStyle = 'rgba(22, 163, 74, 0.22)';
-      ctx.strokeStyle = '#16a34a';
+      ctx.fillStyle = fillCol;
+      ctx.strokeStyle = ringCol;
       ctx.lineWidth = 2.4 / zoom;
       ctx.fill();
       ctx.stroke();
 
-      const contText = t('continueVerb');
+      const contText = isConnect ? t('connectSnapLabel') : t('continueVerb');
       ctx.font = `bold ${11 / zoom}px sans-serif`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'bottom';
       ctx.lineWidth = 3 / zoom;
       ctx.strokeStyle = 'rgba(255, 255, 255, 0.95)';
       ctx.strokeText(contText, ep.x, ep.y - 12 / zoom);
-      ctx.fillStyle = '#15803d';
+      ctx.fillStyle = txtCol;
       ctx.fillText(contText, ep.x, ep.y - 12 / zoom);
       ctx.restore();
     }
@@ -976,10 +982,40 @@ function drawSurfaceTransportation(ctx, features) {
   );
   if (surfaceLines.length === 0) return;
 
-  const zLevels = [...new Set(surfaceLines.map((f) => Number(f.props?.zLevel) || 0))].sort((a, b) => a - b);
+  const levelBuckets = new Map();
+  const pushToBucket = (z, item) => {
+    if (!levelBuckets.has(z)) levelBuckets.set(z, []);
+    levelBuckets.get(z).push(item);
+  };
+
+  for (const f of surfaceLines) {
+    const sz = Number(f.props?.startZ ?? f.props?.zLevel) || 0;
+    const ez = Number(f.props?.endZ ?? f.props?.zLevel) || 0;
+    if (sz === ez) {
+      pushToBucket(sz, { ...f, _drawLabel: true, _fullPoints: f.points });
+    } else {
+      const dense = flattenCurvePoints(f.points, f.props?.smooth !== false, 16);
+      const mid = Math.max(1, Math.floor(dense.length / 2));
+      pushToBucket(sz, {
+        ...f,
+        points: dense.slice(0, mid + 1),
+        props: { ...f.props, smooth: false },
+        _drawLabel: false
+      });
+      pushToBucket(ez, {
+        ...f,
+        points: dense.slice(mid),
+        props: { ...f.props, smooth: false },
+        _drawLabel: true,
+        _fullPoints: f.points
+      });
+    }
+  }
+
+  const zLevels = [...levelBuckets.keys()].sort((a, b) => a - b);
 
   for (const z of zLevels) {
-    const inLevel = surfaceLines.filter((f) => (Number(f.props?.zLevel) || 0) === z);
+    const inLevel = levelBuckets.get(z);
     const roads = inLevel
       .filter((f) => ROAD_STYLES[f.type])
       .sort((a, b) => (ROAD_HIERARCHY[a.type] || 0) - (ROAD_HIERARCHY[b.type] || 0));
@@ -990,15 +1026,17 @@ function drawSurfaceTransportation(ctx, features) {
 
       ctx.save();
       for (const r of roads) {
+        if (!r._drawLabel) continue;
+        const ptsForLabel = r._fullPoints || r.points;
         const routeNo = r.props?.routeNo;
         const label = r.props?.label;
         if (routeNo) {
-          const mid = getPolylineMidpoint(r.points);
+          const mid = getPolylineMidpoint(ptsForLabel);
           drawRouteShield(ctx, r.type, String(routeNo), mid.x, mid.y);
         }
         if (label) {
-          const idx = Math.floor(r.points.length * 0.35);
-          const pt = r.points[Math.min(r.points.length - 1, idx)];
+          const idx = Math.floor(ptsForLabel.length * 0.35);
+          const pt = ptsForLabel[Math.min(ptsForLabel.length - 1, idx)];
           drawHaloText(ctx, label, pt.x, pt.y - 12, '#334155', 11, '600');
         }
       }
@@ -1020,7 +1058,7 @@ function drawRouteShield(ctx, roadType, code, x, y) {
   const tw = Math.max(18, ctx.measureText(code).width + 8);
   const th = 14;
 
-  if (roadType === 'road_expressway') {
+  if (roadType === 'road_expressway' || roadType === 'road_expressway_oneway') {
     // Classic red-top / blue-bottom expressway shield
     ctx.fillStyle = '#1d4ed8';
     ctx.strokeStyle = '#ffffff';

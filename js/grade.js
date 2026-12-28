@@ -6,18 +6,20 @@
  */
 
 export const ROAD_GRADE_STANDARDS = {
-  road_expressway: { flat: 4.0, mountain: 6.0 },
-  road_national:   { flat: 5.0, mountain: 8.0 },
-  road_local:      { flat: 7.0, mountain: 10.0 },
-  road_major:      { flat: 10.0, mountain: 12.0 },
-  rail_hsr:        { flat: 3.5, mountain: 3.5 },
-  rail_double:     { flat: 4.0, mountain: 4.0 },
-  rail_single:     { flat: 4.0, mountain: 4.0 },
-  rail_subway:     { flat: 4.0, mountain: 4.0 }
+  road_expressway:        { flat: 4.0, mountain: 6.0 },
+  road_expressway_oneway: { flat: 4.5, mountain: 7.0 },
+  road_national:          { flat: 5.0, mountain: 8.0 },
+  road_local:             { flat: 7.0, mountain: 10.0 },
+  road_major:             { flat: 10.0, mountain: 12.0 },
+  rail_hsr:               { flat: 3.5, mountain: 3.5 },
+  rail_double:            { flat: 4.0, mountain: 4.0 },
+  rail_single:            { flat: 4.0, mountain: 4.0 },
+  rail_subway:            { flat: 4.0, mountain: 4.0 }
 };
 
 export const ROAD_DECK_WIDTHS = {
   road_expressway: 12,
+  road_expressway_oneway: 7.5,
   road_national: 9.5,
   road_local: 7.5,
   road_major: 5.5,
@@ -40,7 +42,12 @@ export function getRoadGradeLimit(typeId, maxRelElev = 0) {
 }
 
 export function evaluateRoadSegmentGrade(terrain, typeId, p1, p2, options = {}) {
-  const { gradeLimitEnabled = true, isTunnel = false } = options;
+  const {
+    gradeLimitEnabled = true,
+    isTunnel = false,
+    startElev = null,
+    endElev = null
+  } = options;
   const std = ROAD_GRADE_STANDARDS[typeId];
   if (!std || !terrain || !p1 || !p2) {
     return { allowed: true, blocked: false, gradePct: 0, effectiveGradePct: 0, maxGrade: 100, needsBridge: false, bridgeSpan: null };
@@ -59,8 +66,14 @@ export function evaluateRoadSegmentGrade(terrain, typeId, p1, p2, options = {}) 
 
   const mPerPx = 1000 / Math.max(1, terrain.pxPerKm);
   const horizM = Math.max(1, pxLen * mPerPx);
-  const e1 = terrain.sampleElevation(p1.x, p1.y);
-  const e2 = terrain.sampleElevation(p2.x, p2.y);
+  const e1 =
+    startElev != null && startElev !== '' && Number.isFinite(Number(startElev))
+      ? Number(startElev)
+      : terrain.sampleElevation(p1.x, p1.y);
+  const e2 =
+    endElev != null && endElev !== '' && Number.isFinite(Number(endElev))
+      ? Number(endElev)
+      : terrain.sampleElevation(p2.x, p2.y);
   const deckGradePct = (Math.abs(e2 - e1) / horizM) * 100;
 
   const samples = Math.max(10, Math.min(64, Math.ceil(pxLen / 10)));

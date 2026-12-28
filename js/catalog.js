@@ -1,4 +1,4 @@
-import { t } from './i18n.js?v=9';
+import { t } from './i18n.js?v=10';
 
 /**
  * Korean Cartographic Symbol Catalog (우리나라 기호 · 공통 기호 · 세계 기호)
@@ -7,6 +7,7 @@ import { t } from './i18n.js?v=9';
 
 export const UNOPENED_ELIGIBLE_TYPES = new Set([
   'road_expressway',
+  'road_expressway_oneway',
   'road_national',
   'road_local',
   'road_major',
@@ -103,6 +104,16 @@ export const SYMBOL_CATALOG = [
     drawMode: 'line',
     defaultProps: { routeNo: '1', label: '경부고속도로', smooth: true },
     description: '주황색 외곽선과 노란색 내부 채움, 중앙선으로 표현되는 고속국도 노선입니다. 노선 번호를 입력하면 도로 번호판이 자동으로 붙습니다.'
+  },
+  {
+    id: 'road_expressway_oneway',
+    name: '편도 고속국도 (IC·램프)',
+    shortName: '편도고속',
+    category: 'line',
+    origin: '우리나라 기호',
+    drawMode: 'line',
+    defaultProps: { routeNo: '', label: '', smooth: true },
+    description: '기존 고속국도의 절반 폭으로 중앙선 없이 그려지는 편도 고속도로·나들목(IC) 연결로입니다. 다른 도로의 끝점·노선 위와 자연스럽게 이어집니다.'
   },
   {
     id: 'road_national',
@@ -826,6 +837,10 @@ function drawLinePreview(ctx, id, x1, y1, x2, y2) {
       line('#d97706', 6);
       line('#fde047', 3.4);
       line('#d97706', 0.8);
+      break;
+    case 'road_expressway_oneway':
+      line('#d97706', 3.5);
+      line('#fde047', 1.9);
       break;
     case 'road_national':
       line('#ea580c', 5);

@@ -805,6 +805,68 @@ input, select, textarea {
   font-size: 11px;
 }
 
+.zorder-endpoints {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.zorder-ep-cell {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 3px;
+  background: #edf2fb;
+  border: 1px solid #c6d4ea;
+  border-radius: 5px;
+  padding: 3px 5px;
+  font-size: 11px;
+  color: #31415e;
+  font-weight: 600;
+}
+
+.zorder-step-btn {
+  width: 20px;
+  height: 20px;
+  border: 1px solid #b5c5df;
+  border-radius: 4px;
+  background: #ffffff;
+  color: #1f355c;
+  font-weight: 700;
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.zorder-step-btn:hover {
+  background: #e1ebfa;
+}
+
+.elev-endpoints-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr auto;
+  gap: 5px;
+  align-items: center;
+}
+
+.elev-ep-field {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #415270;
+}
+
+.elev-ep-field input {
+  width: 100%;
+  min-width: 0;
+  padding: 3px 5px;
+  border: 1px solid #b2c1db;
+  border-radius: 4px;
+  font-size: 11.5px;
+}
+
 .color-control-group {
   display: flex;
   flex-direction: column;

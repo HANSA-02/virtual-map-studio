@@ -1,10 +1,10 @@
-import { CATEGORIES, SYMBOL_CATALOG, SYMBOL_MAP, SUBWAY_COLORS, UNOPENED_ELIGIBLE_TYPES, drawSymbolThumbnail } from './catalog.js?v=9';
+import { CATEGORIES, SYMBOL_CATALOG, SYMBOL_MAP, SUBWAY_COLORS, UNOPENED_ELIGIBLE_TYPES, drawSymbolThumbnail } from './catalog.js?v=10';
 import { TerrainEngine } from './terrain.js?v=9';
-import { renderMapScene, computeScaleBarInfo, flattenCurvePoints, getBuildingRotateHandle, getBridgeHalfSize, getBridgeResizeHandle } from './renderer.js?v=9';
+import { renderMapScene, computeScaleBarInfo, flattenCurvePoints, getBuildingRotateHandle, getBridgeHalfSize, getBridgeResizeHandle } from './renderer.js?v=10';
 import { buildSampleMap } from './sampleMap.js?v=3';
-import { getLang, setLang, t, getSymbolText } from './i18n.js?v=9';
+import { getLang, setLang, t, getSymbolText } from './i18n.js?v=10';
 import { BUILDING_SHAPES, findOverlappingBuildingCluster, mergeBuildings, isPointInBuilding } from './buildingGeometry.js?v=3';
-import { ROAD_GRADE_STANDARDS, evaluateRoadSegmentGrade } from './grade.js?v=9';
+import { ROAD_GRADE_STANDARDS, evaluateRoadSegmentGrade } from './grade.js?v=10';
 import {
   detectExternalFileKind,
   decodePngHeightmap,
@@ -943,7 +943,7 @@ class VirtualMapApp {
       addTextRow(typeId === 'sym_triangulation' || typeId === 'sym_spot_elev' ? t('propElevValue') : t('propLabel'), 'label', t('propLabelPlaceholder'));
     }
 
-    if (typeId === 'road_expressway' || typeId === 'road_national' || typeId === 'road_local') {
+    if (typeId === 'road_expressway' || typeId === 'road_expressway_oneway' || typeId === 'road_national' || typeId === 'road_local') {
       addTextRow(t('propRouteNo'), 'routeNo', t('propRoutePlaceholder'));
     }
 
@@ -1611,19 +1611,23 @@ class VirtualMapApp {
         const unopened = sym.drawMode === 'line' && UNOPENED_ELIGIBLE_TYPES.has(sym.id) ? !!this.draftProps.unopened : false;
         const tunnel = sym.drawMode === 'line' && UNOPENED_ELIGIBLE_TYPES.has(sym.id) ? !!this.draftProps.tunnel : false;
 
-        // Check if clicking on an existing road/line endpoint to continue drawing seamlessly
+        // Check if clicking on an existing road/line endpoint or centerline to continue or connect seamlessly
         let startPt = wpt;
+        let startSnap = null;
         if (sym.drawMode === 'line') {
-          const ep = this._findLineEndpointSnap(wpt, sym.id);
+          const ep = this._findLineEndpointSnap(wpt, sym.id, { forConnect: false });
           if (ep) {
             const sameStatus =
-              !!ep.feature.props?.tunnel === tunnel && !!ep.feature.props?.unopened === unopened;
-            if (sameStatus) {
+              !ep.isCrossType &&
+              !!ep.feature.props?.tunnel === tunnel &&
+              !!ep.feature.props?.unopened === unopened;
+            if (sameStatus && (ep.atStart === true || ep.atStart === false)) {
               this.continueLineFeature(ep.feature, ep.atStart);
               return;
             }
-            // Start a flush-connected new segment (e.g. surface road -> tunnel or vice versa)
+            // Start a flush-connected new segment (other road type, mid-line IC ramp, or tunnel split)
             startPt = { x: ep.x, y: ep.y };
+            startSnap = ep;
           }
         }
 
@@ -1633,22 +1637,37 @@ class VirtualMapApp {
           smooth,
           unopened,
           tunnel,
+          startSnap,
+          endSnap: null,
           points: [startPt]
         };
         const symName = getSymbolText(sym).name;
         this._showDrawHud(symName, sym.drawMode, smooth, sym.id, unopened, tunnel);
       } else {
         const last = this.activeDraw.points[this.activeDraw.points.length - 1];
-        if (Math.hypot(last.x - wpt.x, last.y - wpt.y) > 4 / this.zoom) {
+        const snap =
+          this.activeDraw.mode === 'line'
+            ? this._findLineEndpointSnap(wpt, this.activeDraw.type, {
+                forConnect: true,
+                excludeFeature: this.activeDraw.continuingFeature || null
+              })
+            : null;
+        const targetPt = snap ? { x: snap.x, y: snap.y } : wpt;
+
+        if (Math.hypot(last.x - targetPt.x, last.y - targetPt.y) > 4 / this.zoom) {
           if (
             this.activeDraw.mode === 'line' &&
             UNOPENED_ELIGIBLE_TYPES.has(this.activeDraw.type) &&
             this.gradeLimitEnabled &&
             !this.activeDraw.tunnel
           ) {
-            const check = evaluateRoadSegmentGrade(this.terrain, this.activeDraw.type, last, wpt, {
+            const startElev =
+              this.activeDraw.points.length === 1 ? this.activeDraw.startSnap?.elev ?? null : null;
+            const check = evaluateRoadSegmentGrade(this.terrain, this.activeDraw.type, last, targetPt, {
               gradeLimitEnabled: true,
-              isTunnel: false
+              isTunnel: false,
+              startElev,
+              endElev: snap?.elev ?? null
             });
             if (!check.allowed) {
               this.dom.drawHudText.textContent = t('gradeBlockedMsg', { pct: check.effectiveGradePct, max: check.maxGrade });
@@ -1656,7 +1675,8 @@ class VirtualMapApp {
               return;
             }
           }
-          this.activeDraw.points.push(wpt);
+          this.activeDraw.points.push(targetPt);
+          this.activeDraw.endSnap = snap || null;
         }
       }
       this.render();
@@ -1669,10 +1689,16 @@ class VirtualMapApp {
     this.hoverWorld = wpt;
     this.hoverSnap = this.activeTool === 'sym_station' ? this._findRailSnap(wpt) : null;
     const hoverSym = SYMBOL_MAP[this.activeTool];
-    this.hoverEndpointSnap =
-      !this.activeDraw && hoverSym?.drawMode === 'line'
-        ? this._findLineEndpointSnap(wpt, hoverSym.id)
-        : null;
+    if (this.activeDraw && this.activeDraw.mode === 'line') {
+      this.hoverEndpointSnap = this._findLineEndpointSnap(wpt, this.activeDraw.type, {
+        forConnect: true,
+        excludeFeature: this.activeDraw.continuingFeature || null
+      });
+    } else if (!this.activeDraw && hoverSym?.drawMode === 'line') {
+      this.hoverEndpointSnap = this._findLineEndpointSnap(wpt, hoverSym.id, { forConnect: false });
+    } else {
+      this.hoverEndpointSnap = null;
+    }
     this.brushCursor = {
       x: wpt.x,
       y: wpt.y,
@@ -1737,7 +1763,26 @@ class VirtualMapApp {
         f.props.width = Math.max(4, Math.min(100, Math.round((ly - 3) * 2)));
         this._syncBridgeSizeInputs(f.props.length, f.props.width);
       } else if (this.dragState.type === 'vertex') {
-        f.points[this.dragState.index] = { x: wpt.x, y: wpt.y };
+        let nextPt = { x: wpt.x, y: wpt.y };
+        const isEnd = this.dragState.index === 0 || this.dragState.index === f.points.length - 1;
+        if (f.kind === 'line' && UNOPENED_ELIGIBLE_TYPES.has(f.type) && isEnd && !e.altKey) {
+          const snap = this._findLineEndpointSnap(wpt, f.type, { forConnect: true, excludeFeature: f });
+          this.hoverEndpointSnap = snap;
+          if (snap) {
+            nextPt = { x: snap.x, y: snap.y };
+            if (!f.props) f.props = {};
+            if (this.dragState.index === 0) {
+              if (f.props.startZ == null) f.props.startZ = Number(f.props.zLevel) || 0;
+              f.props.startZ = snap.zLevel;
+            } else {
+              if (f.props.endZ == null) f.props.endZ = Number(f.props.zLevel) || 0;
+              f.props.endZ = snap.zLevel;
+            }
+          }
+        } else {
+          this.hoverEndpointSnap = null;
+        }
+        f.points[this.dragState.index] = nextPt;
       } else if (this.dragState.type === 'move-group') {
         const dx = wpt.x - this.dragState.lastX;
         const dy = wpt.y - this.dragState.lastY;
@@ -1815,7 +1860,13 @@ class VirtualMapApp {
     }
 
     if (this.dragState) {
+      const wasVertex = this.dragState.type === 'vertex';
       this.dragState = null;
+      if (wasVertex) {
+        this.hoverEndpointSnap = null;
+        this._updateDescriptionPanel();
+        this.render();
+      }
       return;
     }
 
@@ -1971,8 +2022,14 @@ class VirtualMapApp {
     const wrap = document.createElement('div');
     wrap.className = 'zorder-group';
 
-    const curZ = () => Number(feature.props?.zLevel) || 0;
+    const getStartZ = () => Number(feature.props?.startZ ?? feature.props?.zLevel) || 0;
+    const getEndZ = () => Number(feature.props?.endZ ?? feature.props?.zLevel) || 0;
     const formatZ = (z) => (z === 0 ? t('zLayerBase') : t('zLayerValue', { val: z > 0 ? `+${z}` : z }));
+    const formatSpanZ = () => {
+      const sz = getStartZ();
+      const ez = getEndZ();
+      return sz === ez ? formatZ(sz) : `${formatZ(sz)} → ${formatZ(ez)}`;
+    };
 
     const header = document.createElement('div');
     header.className = 'zorder-header';
@@ -1980,7 +2037,7 @@ class VirtualMapApp {
     lbl.textContent = t('propZOrder');
     const badge = document.createElement('span');
     badge.className = 'zorder-badge';
-    badge.textContent = formatZ(curZ());
+    badge.textContent = formatSpanZ();
     header.appendChild(lbl);
     header.appendChild(badge);
     wrap.appendChild(header);
@@ -1988,26 +2045,32 @@ class VirtualMapApp {
     const btns = document.createElement('div');
     btns.className = 'zorder-btns';
 
-    const applyZ = (computeNext) => {
-      const nextZ = computeNext(curZ());
-      if (nextZ === curZ()) return;
-      this.pushHistory();
-      if (!feature.props) feature.props = {};
-      feature.props.zLevel = nextZ;
-      badge.textContent = formatZ(nextZ);
-      this.render();
-    };
-
     const getOtherZLevels = () =>
       this.features
         .filter((f) => f.id !== feature.id && f.kind === 'line' && UNOPENED_ELIGIBLE_TYPES.has(f.type))
-        .map((f) => Number(f.props?.zLevel) || 0);
+        .flatMap((f) => [
+          Number(f.props?.startZ ?? f.props?.zLevel) || 0,
+          Number(f.props?.endZ ?? f.props?.zLevel) || 0
+        ]);
+
+    const applyUniformDelta = (computeTarget) => {
+      const curTop = Math.max(getStartZ(), getEndZ());
+      const curMin = Math.min(getStartZ(), getEndZ());
+      const next = computeTarget(curTop, curMin);
+      this.pushHistory();
+      if (!feature.props) feature.props = {};
+      feature.props.zLevel = next;
+      feature.props.startZ = next;
+      feature.props.endZ = next;
+      syncAllUI();
+      this.render();
+    };
 
     const specs = [
-      ['zToTop', (cur) => Math.max(cur + 1, ...getOtherZLevels().map((z) => z + 1))],
-      ['zUp', (cur) => cur + 1],
-      ['zDown', (cur) => cur - 1],
-      ['zToBottom', (cur) => Math.min(cur - 1, ...getOtherZLevels().map((z) => z - 1))]
+      ['zToTop', (top) => Math.max(top + 1, ...getOtherZLevels().map((z) => z + 1))],
+      ['zUp', (top) => top + 1],
+      ['zDown', (_, low) => low - 1],
+      ['zToBottom', (_, low) => Math.min(low - 1, ...getOtherZLevels().map((z) => z - 1))]
     ];
 
     for (const [key, fn] of specs) {
@@ -2015,11 +2078,125 @@ class VirtualMapApp {
       b.type = 'button';
       b.className = 'prop-btn';
       b.textContent = t(key);
-      b.addEventListener('click', () => applyZ(fn));
+      b.addEventListener('click', () => applyUniformDelta(fn));
       btns.appendChild(b);
     }
-
     wrap.appendChild(btns);
+
+    // Independent Start Z & End Z steppers for ramp/interchange connections (e.g. 0층 -> +1층)
+    const epRow = document.createElement('div');
+    epRow.className = 'zorder-endpoints';
+    const mkZCell = (labelText, key, getter) => {
+      const cell = document.createElement('div');
+      cell.className = 'zorder-ep-cell';
+      const title = document.createElement('span');
+      title.textContent = labelText;
+      const ctrl = document.createElement('span');
+      ctrl.style.display = 'inline-flex';
+      ctrl.style.alignItems = 'center';
+      ctrl.style.gap = '3px';
+      const btnM = document.createElement('button');
+      btnM.type = 'button';
+      btnM.className = 'zorder-step-btn';
+      btnM.textContent = '−';
+      const valSpan = document.createElement('span');
+      valSpan.textContent = `${getter()}`;
+      const btnP = document.createElement('button');
+      btnP.type = 'button';
+      btnP.className = 'zorder-step-btn';
+      btnP.textContent = '+';
+
+      const step = (delta) => {
+        this.pushHistory();
+        if (!feature.props) feature.props = {};
+        const curOther = key === 'startZ' ? getEndZ() : getStartZ();
+        const nextVal = getter() + delta;
+        feature.props[key] = nextVal;
+        if (key === 'startZ' && feature.props.endZ == null) feature.props.endZ = curOther;
+        if (key === 'endZ' && feature.props.startZ == null) feature.props.startZ = curOther;
+        if (feature.props.startZ === feature.props.endZ) feature.props.zLevel = nextVal;
+        syncAllUI();
+        this.render();
+      };
+      btnM.addEventListener('click', () => step(-1));
+      btnP.addEventListener('click', () => step(1));
+
+      ctrl.appendChild(btnM);
+      ctrl.appendChild(valSpan);
+      ctrl.appendChild(btnP);
+      cell.appendChild(title);
+      cell.appendChild(ctrl);
+      return { cell, update: () => { const v = getter(); valSpan.textContent = v > 0 ? `+${v}` : `${v}`; } };
+    };
+
+    const startZCell = mkZCell(t('zStartLabel'), 'startZ', getStartZ);
+    const endZCell = mkZCell(t('zEndLabel'), 'endZ', getEndZ);
+    epRow.appendChild(startZCell.cell);
+    epRow.appendChild(endZCell.cell);
+    wrap.appendChild(epRow);
+
+    // Start / End Elevation (m) controls so ramps can have distinct endpoint elevations
+    const pFirst = feature.points[0];
+    const pLast = feature.points[feature.points.length - 1];
+    const terrainStart = Math.round(this.terrain.sampleElevation(pFirst.x, pFirst.y));
+    const terrainEnd = Math.round(this.terrain.sampleElevation(pLast.x, pLast.y));
+
+    const elevTitle = document.createElement('div');
+    elevTitle.className = 'zorder-header';
+    elevTitle.innerHTML = `<span>${t('propEndpointElev')}</span>`;
+    wrap.appendChild(elevTitle);
+
+    const elevRow = document.createElement('div');
+    elevRow.className = 'elev-endpoints-row';
+
+    const mkElevInp = (lblText, propKey, fallback) => {
+      const box = document.createElement('label');
+      box.className = 'elev-ep-field';
+      box.textContent = lblText;
+      const inp = document.createElement('input');
+      inp.type = 'number';
+      inp.step = '2';
+      inp.placeholder = String(fallback);
+      inp.value = feature.props?.[propKey] != null ? String(feature.props[propKey]) : '';
+      inp.addEventListener('input', (e) => {
+        if (!feature.props) feature.props = {};
+        if (e.target.value === '') delete feature.props[propKey];
+        else feature.props[propKey] = Number(e.target.value);
+        this.render();
+      });
+      box.appendChild(inp);
+      return { box, inp };
+    };
+
+    const startEBox = mkElevInp(t('startElevLabel'), 'startElev', terrainStart);
+    const endEBox = mkElevInp(t('endElevLabel'), 'endElev', terrainEnd);
+    const resetBtn = document.createElement('button');
+    resetBtn.type = 'button';
+    resetBtn.className = 'prop-btn';
+    resetBtn.style.alignSelf = 'end';
+    resetBtn.textContent = t('resetElevAuto');
+    resetBtn.addEventListener('click', () => {
+      if (!feature.props) return;
+      this.pushHistory();
+      delete feature.props.startElev;
+      delete feature.props.endElev;
+      startEBox.inp.value = '';
+      endEBox.inp.value = '';
+      this.render();
+    });
+
+    elevRow.appendChild(startEBox.box);
+    elevRow.appendChild(endEBox.box);
+    elevRow.appendChild(resetBtn);
+    wrap.appendChild(elevRow);
+
+    const syncAllUI = () => {
+      badge.textContent = formatSpanZ();
+      startZCell.update();
+      endZCell.update();
+    };
+    syncAllUI();
+
     return wrap;
   }
 
@@ -2113,24 +2290,100 @@ class VirtualMapApp {
     this.render();
   }
 
-  _findLineEndpointSnap(wpt, typeId) {
-    const maxDist = 18 / this.zoom;
+  _findLineEndpointSnap(wpt, typeId, options = {}) {
+    const { forConnect = false, excludeFeature = null } = options;
+    const isRoadOrRail = UNOPENED_ELIGIBLE_TYPES.has(typeId);
+    const epMaxDist = 18 / this.zoom;
     let best = null;
-    let bestDist = maxDist;
+    let bestDist = epMaxDist;
+
+    const getInfoAt = (f, tRatio, px, py, atStart = null) => {
+      const sz = Number(f.props?.startZ ?? f.props?.zLevel) || 0;
+      const ez = Number(f.props?.endZ ?? f.props?.zLevel) || 0;
+      const zLevel =
+        atStart === true ? sz : atStart === false ? ez : Math.round(sz + (ez - sz) * tRatio);
+      const sE = f.props?.startElev != null ? Number(f.props.startElev) : null;
+      const eE = f.props?.endElev != null ? Number(f.props.endElev) : null;
+      let elev = this.terrain.sampleElevation(px, py);
+      if (atStart === true && sE != null) elev = sE;
+      else if (atStart === false && eE != null) elev = eE;
+      else if (sE != null && eE != null) elev = sE + (eE - sE) * tRatio;
+      return { zLevel, elev };
+    };
+
+    // 1. Check endpoints of matching type (or any road/rail type if isRoadOrRail)
     for (let i = this.features.length - 1; i >= 0; i--) {
       const f = this.features[i];
-      if (f.kind !== 'line' || f.type !== typeId || !f.points || f.points.length < 2) continue;
+      if (f === excludeFeature || f.kind !== 'line' || !f.points || f.points.length < 2) continue;
+      const sameType = f.type === typeId;
+      if (!sameType && !(isRoadOrRail && UNOPENED_ELIGIBLE_TYPES.has(f.type))) continue;
+
       const first = f.points[0];
       const last = f.points[f.points.length - 1];
       const dLast = Math.hypot(wpt.x - last.x, wpt.y - last.y);
       if (dLast < bestDist) {
         bestDist = dLast;
-        best = { x: last.x, y: last.y, feature: f, atStart: false };
+        const info = getInfoAt(f, 1, last.x, last.y, false);
+        best = {
+          x: last.x,
+          y: last.y,
+          feature: f,
+          atStart: false,
+          isCrossType: forConnect || !sameType,
+          ...info
+        };
       }
       const dFirst = Math.hypot(wpt.x - first.x, wpt.y - first.y);
       if (dFirst < bestDist) {
         bestDist = dFirst;
-        best = { x: first.x, y: first.y, feature: f, atStart: true };
+        const info = getInfoAt(f, 0, first.x, first.y, true);
+        best = {
+          x: first.x,
+          y: first.y,
+          feature: f,
+          atStart: true,
+          isCrossType: forConnect || !sameType,
+          ...info
+        };
+      }
+    }
+    if (best) return best;
+
+    // 2. For roads/railways: also snap onto vertices or centerline of any other road/rail (IC ramps & T-junctions)
+    if (isRoadOrRail) {
+      let lineDist = 12 / this.zoom;
+      for (let i = this.features.length - 1; i >= 0; i--) {
+        const f = this.features[i];
+        if (f === excludeFeature || f.kind !== 'line' || !UNOPENED_ELIGIBLE_TYPES.has(f.type) || !f.points || f.points.length < 2) {
+          continue;
+        }
+        const pts = flattenCurvePoints(f.points, f.props?.smooth !== false, 14);
+        const totalSegs = Math.max(1, pts.length - 1);
+        for (let k = 0; k < pts.length - 1; k++) {
+          const a = pts[k];
+          const b = pts[k + 1];
+          const dx = b.x - a.x;
+          const dy = b.y - a.y;
+          const len2 = dx * dx + dy * dy;
+          if (len2 === 0) continue;
+          const tProj = Math.max(0, Math.min(1, ((wpt.x - a.x) * dx + (wpt.y - a.y) * dy) / len2));
+          const px = a.x + tProj * dx;
+          const py = a.y + tProj * dy;
+          const d = Math.hypot(wpt.x - px, wpt.y - py);
+          if (d < lineDist) {
+            lineDist = d;
+            const tRatio = (k + tProj) / totalSegs;
+            const info = getInfoAt(f, tRatio, px, py, null);
+            best = {
+              x: Math.round(px),
+              y: Math.round(py),
+              feature: f,
+              atStart: null,
+              isCrossType: true,
+              ...info
+            };
+          }
+        }
       }
     }
     return best;
@@ -2198,6 +2451,17 @@ class VirtualMapApp {
       if (UNOPENED_ELIGIBLE_TYPES.has(this.activeDraw.type)) {
         props.unopened = !!this.activeDraw.unopened;
         props.tunnel = !!this.activeDraw.tunnel;
+        const sz = this.activeDraw.startSnap ? this.activeDraw.startSnap.zLevel : (Number(props.zLevel) || 0);
+        const ez = this.activeDraw.endSnap ? this.activeDraw.endSnap.zLevel : sz;
+        props.startZ = sz;
+        props.endZ = ez;
+        props.zLevel = sz === ez ? sz : Math.max(sz, ez);
+        if (this.activeDraw.startSnap?.elev != null) {
+          props.startElev = Math.round(this.activeDraw.startSnap.elev);
+        }
+        if (this.activeDraw.endSnap?.elev != null) {
+          props.endElev = Math.round(this.activeDraw.endSnap.elev);
+        }
       }
       const feat = {
         id: `f_${Date.now()}_${this.nextId++}`,
@@ -2305,10 +2569,19 @@ class VirtualMapApp {
     }
     const created = [];
     const pts = roadFeature.points;
+    const sElev = roadFeature.props?.startElev != null ? Number(roadFeature.props.startElev) : null;
+    const eElev = roadFeature.props?.endElev != null ? Number(roadFeature.props.endElev) : null;
+    const segCount = Math.max(1, pts.length - 1);
     for (let i = 0; i < pts.length - 1; i++) {
+      const segStartElev =
+        sElev != null && eElev != null ? sElev + (eElev - sElev) * (i / segCount) : i === 0 ? sElev : null;
+      const segEndElev =
+        sElev != null && eElev != null ? sElev + (eElev - sElev) * ((i + 1) / segCount) : i === segCount - 1 ? eElev : null;
       const res = evaluateRoadSegmentGrade(this.terrain, roadFeature.type, pts[i], pts[i + 1], {
         gradeLimitEnabled: this.gradeLimitEnabled,
-        isTunnel: false
+        isTunnel: false,
+        startElev: segStartElev,
+        endElev: segEndElev
       });
       if (!res.needsBridge || !res.bridgeSpan) continue;
       const sp = res.bridgeSpan;
@@ -2677,7 +2950,8 @@ class VirtualMapApp {
           }
         }
         if (hits) {
-          const rank = f.props?.tunnel ? -1000 : (Number(f.props?.zLevel) || 0);
+          const maxZ = Math.max(Number(f.props?.startZ ?? f.props?.zLevel) || 0, Number(f.props?.endZ ?? f.props?.zLevel) || 0);
+          const rank = f.props?.tunnel ? -1000 : maxZ;
           if (rank > bestLineRank) {
             bestLineRank = rank;
             bestLine = f;
@@ -3105,9 +3379,14 @@ class VirtualMapApp {
       UNOPENED_ELIGIBLE_TYPES.has(this.activeDraw.type)
     ) {
       const last = this.activeDraw.points[this.activeDraw.points.length - 1];
-      gradeCheck = evaluateRoadSegmentGrade(this.terrain, this.activeDraw.type, last, this.hoverWorld, {
+      const hoverTarget = this.hoverEndpointSnap || this.hoverWorld;
+      const startElev =
+        this.activeDraw.points.length === 1 ? (this.activeDraw.startSnap?.elev ?? null) : null;
+      gradeCheck = evaluateRoadSegmentGrade(this.terrain, this.activeDraw.type, last, hoverTarget, {
         gradeLimitEnabled: this.gradeLimitEnabled,
-        isTunnel: !!this.activeDraw.tunnel
+        isTunnel: !!this.activeDraw.tunnel,
+        startElev,
+        endElev: this.hoverEndpointSnap?.elev ?? null
       });
     }
 
