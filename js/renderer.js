@@ -1,0 +1,1312 @@
+/**
+ * Realistic Korean Cartographic Map Renderer
+ * Multi-pass road casings, railways with ties, contours with oriented elevation labels,
+ * dynamic water/coastlines, buildings, zones, boundaries, symbols, and halo typography.
+ */
+
+import { drawPointSymbol } from './catalog.js';
+import { t } from './i18n.js';
+
+const ROAD_HIERARCHY = {
+  road_major: 1,
+  road_local: 2,
+  road_national: 3,
+  road_expressway: 4
+};
+
+const ROAD_STYLES = {
+  road_expressway: { outer: '#c25909', outerW: 11, inner: '#fde047', innerW: 7, center: '#d97706', centerW: 1.2 },
+  road_national:   { outer: '#d9530f', outerW: 8.5, inner: '#fed7aa', innerW: 5.2, center: null, centerW: 0 },
+  road_local:      { outer: '#c97a16', outerW: 6.5, inner: '#fef3c7', innerW: 3.8, center: null, centerW: 0 },
+  road_major:      { outer: '#7b8798', outerW: 4.5, inner: '#ffffff', innerW: 2.6, center: null, centerW: 0 }
+};
+
+/**
+ * Trace either straight polyline or smooth Catmull-Rom spline through points.
+ */
+export function tracePolyline(ctx, pts, smooth = true, closed = false) {
+  if (!pts || pts.length < 2) return;
+  ctx.beginPath();
+  ctx.moveTo(pts[0].x, pts[0].y);
+
+  if (!smooth || pts.length === 2) {
+    for (let i = 1; i < pts.length; i++) {
+      ctx.lineTo(pts[i].x, pts[i].y);
+    }
+    if (closed) ctx.closePath();
+    return;
+  }
+
+  // Catmull-Rom converted to cubic Bezier segments
+  const n = pts.length;
+  const tension = 0.5;
+  const count = closed ? n : n - 1;
+  for (let i = 0; i < count; i++) {
+    const p0 = pts[(i - 1 + n) % n];
+    const p1 = pts[i];
+    const p2 = pts[(i + 1) % n];
+    const p3 = pts[(i + 2) % n];
+
+    const cp1x = closed || i > 0 ? p1.x + ((p2.x - p0.x) * tension) / 3 : p1.x + ((p2.x - p1.x) * tension) / 3;
+    const cp1y = closed || i > 0 ? p1.y + ((p2.y - p0.y) * tension) / 3 : p1.y + ((p2.y - p1.y) * tension) / 3;
+    const cp2x = closed || i < n - 2 ? p2.x - ((p3.x - p1.x) * tension) / 3 : p2.x - ((p2.x - p1.x) * tension) / 3;
+    const cp2y = closed || i < n - 2 ? p2.y - ((p3.y - p1.y) * tension) / 3 : p2.y - ((p2.y - p1.y) * tension) / 3;
+
+    ctx.bezierCurveTo(cp1x, cp1y, cp2x, cp2y, p2.x, p2.y);
+  }
+  if (closed) ctx.closePath();
+}
+
+/**
+ * Flatten a straight or Catmull-Rom smoothed polyline into dense points for accurate curve snapping.
+ */
+export function flattenCurvePoints(pts, smooth = true, stepsPerSeg = 18) {
+  if (!pts || pts.length < 2) return pts || [];
+  if (!smooth || pts.length === 2) return pts;
+
+  const out = [pts[0]];
+  const n = pts.length;
+  const tension = 0.5;
+  for (let i = 0; i < n - 1; i++) {
+    const p0 = pts[Math.max(0, i - 1)];
+    const p1 = pts[i];
+    const p2 = pts[i + 1];
+    const p3 = pts[Math.min(n - 1, i + 2)];
+
+    const cp1x = i > 0 ? p1.x + ((p2.x - p0.x) * tension) / 3 : p1.x + ((p2.x - p1.x) * tension) / 3;
+    const cp1y = i > 0 ? p1.y + ((p2.y - p0.y) * tension) / 3 : p1.y + ((p2.y - p1.y) * tension) / 3;
+    const cp2x = i < n - 2 ? p2.x - ((p3.x - p1.x) * tension) / 3 : p2.x - ((p2.x - p1.x) * tension) / 3;
+    const cp2y = i < n - 2 ? p2.y - ((p3.y - p1.y) * tension) / 3 : p2.y - ((p2.y - p1.y) * tension) / 3;
+
+    for (let s = 1; s <= stepsPerSeg; s++) {
+      const t = s / stepsPerSeg;
+      const mt = 1 - t;
+      const x = mt * mt * mt * p1.x + 3 * mt * mt * t * cp1x + 3 * mt * t * t * cp2x + t * t * t * p2.x;
+      const y = mt * mt * mt * p1.y + 3 * mt * mt * t * cp1y + 3 * mt * t * t * cp2y + t * t * t * p2.y;
+      out.push({ x, y });
+    }
+  }
+  return out;
+}
+
+/**
+ * Sample points evenly along a polyline (used for railway ties, wall crenellations, pipes, shields)
+ */
+function samplePolyline(pts, spacing, initialOffset = spacing * 0.5) {
+  const samples = [];
+  if (!pts || pts.length < 2) return samples;
+  let accum = initialOffset;
+
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = pts[i];
+    const b = pts[i + 1];
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const segLen = Math.hypot(dx, dy);
+    if (segLen < 1e-4) continue;
+    const angle = Math.atan2(dy, dx);
+
+    let dist = accum;
+    while (dist <= segLen) {
+      const t = dist / segLen;
+      samples.push({
+        x: a.x + dx * t,
+        y: a.y + dy * t,
+        angle
+      });
+      dist += spacing;
+    }
+    accum = dist - segLen;
+  }
+  return samples;
+}
+
+function getPolylineMidpoint(pts) {
+  if (!pts || pts.length === 0) return { x: 0, y: 0, angle: 0 };
+  if (pts.length === 1) return { x: pts[0].x, y: pts[0].y, angle: 0 };
+  let total = 0;
+  const lens = [];
+  for (let i = 0; i < pts.length - 1; i++) {
+    const l = Math.hypot(pts[i + 1].x - pts[i].x, pts[i + 1].y - pts[i].y);
+    lens.push(l);
+    total += l;
+  }
+  let target = total * 0.5;
+  for (let i = 0; i < lens.length; i++) {
+    if (target <= lens[i] || i === lens.length - 1) {
+      const t = lens[i] > 0 ? target / lens[i] : 0;
+      const a = pts[i];
+      const b = pts[i + 1];
+      return {
+        x: a.x + (b.x - a.x) * t,
+        y: a.y + (b.y - a.y) * t,
+        angle: Math.atan2(b.y - a.y, b.x - a.x)
+      };
+    }
+    target -= lens[i];
+  }
+  return { x: pts[0].x, y: pts[0].y, angle: 0 };
+}
+
+function getPolygonCentroid(pts) {
+  if (!pts || pts.length === 0) return { x: 0, y: 0 };
+  let sx = 0;
+  let sy = 0;
+  for (const p of pts) {
+    sx += p.x;
+    sy += p.y;
+  }
+  return { x: sx / pts.length, y: sy / pts.length };
+}
+
+export function renderMapScene(ctx, state, viewportInfo) {
+  const { width, height, panX, panY, zoom, isExport = false } = viewportInfo;
+  const { terrain, features, layers, selectedId, activeDraw, hoverWorld, brushCursor, activeTool } = state;
+
+  terrain.ensureCache();
+  const worldW = terrain.worldW;
+  const worldH = terrain.worldH;
+
+  ctx.save();
+  // Outer drafting board background
+  if (!isExport) {
+    ctx.fillStyle = '#cfd8e4';
+    ctx.fillRect(0, 0, width, height);
+  }
+
+  // Transform into World Space
+  ctx.translate(panX, panY);
+  ctx.scale(zoom, zoom);
+
+  // Paper Sheet Drop Shadow & Base White Map ("백지도")
+  if (!isExport) {
+    ctx.save();
+    ctx.shadowColor = 'rgba(18, 32, 56, 0.22)';
+    ctx.shadowBlur = 18 / zoom;
+    ctx.shadowOffsetY = 4 / zoom;
+    ctx.fillStyle = '#fcfcf7';
+    ctx.fillRect(0, 0, worldW, worldH);
+    ctx.restore();
+  } else {
+    ctx.fillStyle = '#fcfcf7';
+    ctx.fillRect(0, 0, worldW, worldH);
+  }
+
+  // Clip everything inside the map sheet
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(0, 0, worldW, worldH);
+  ctx.clip();
+
+  // 1. Adaptive km Coordinate Grid (도엽 격자)
+  if (layers.grid) {
+    drawCoordinateGrid(ctx, terrain);
+  }
+
+  // 2. Terrain Water & Coastline
+  if (layers.terrain) {
+    ctx.drawImage(terrain.waterCanvas, 0, 0, worldW, worldH);
+    drawCoastlineStrokes(ctx, terrain.coastlines);
+  }
+
+  // 3. Hand-drawn Zone Polygons & Water Polygons
+  if (layers.zones) {
+    for (const f of features) {
+      if (f.kind === 'polygon') {
+        drawZoneFeature(ctx, f);
+      }
+    }
+  }
+
+  // 4. Topographic Contour Lines (등고선)
+  if (layers.contours) {
+    drawTerrainContours(ctx, terrain.contours);
+    // Manual contour lines
+    for (const f of features) {
+      if (f.type === 'manual_contour') {
+        drawManualContour(ctx, f);
+      }
+    }
+  }
+
+  // 5. Rivers & Canals (하천 · 운하)
+  if (layers.terrain) {
+    for (const f of features) {
+      if (f.type === 'river' || f.type === 'canal') {
+        drawWaterway(ctx, f);
+      }
+    }
+  }
+
+  // 6. Buildings (건물 · 단지)
+  if (layers.buildings) {
+    for (const f of features) {
+      if (f.kind === 'building') {
+        drawBuildingFeature(ctx, f);
+      }
+    }
+  }
+
+  // 7. Multi-Pass Roads & Bridges (도로 - 계층별 외곽선 먼저, 내부 채움 나중에)
+  if (layers.roads) {
+    drawAllRoads(ctx, features);
+    for (const f of features) {
+      if (f.type === 'levee' || f.type === 'wall' || f.type === 'route_air' || f.type === 'route_sea' || f.type === 'pipe_oil' || f.type === 'pipe_gas') {
+        drawSpecialLine(ctx, f);
+      }
+    }
+    // Railways & Subways
+    for (const f of features) {
+      if (f.type && f.type.startsWith('rail_')) {
+        drawRailway(ctx, f);
+      }
+    }
+  }
+
+  // 8. Administrative Boundaries (행정 경계)
+  if (layers.boundaries) {
+    for (const f of features) {
+      if (f.type && f.type.startsWith('bound_')) {
+        drawBoundary(ctx, f);
+      }
+    }
+  }
+
+  // 9. Point Symbols & Labels (기호 · 지명)
+  if (layers.symbols) {
+    for (const f of features) {
+      if (f.kind === 'point') {
+        drawPointFeature(ctx, f);
+      }
+    }
+    for (const f of features) {
+      if (f.kind === 'label') {
+        drawLabelFeature(ctx, f);
+      }
+    }
+  }
+
+  // 10. Interactive Editor Overlays (selection, rubber-band drawing, brush ring)
+  if (!isExport) {
+    if (selectedId) {
+      const sel = features.find((f) => f.id === selectedId);
+      if (sel) drawSelectionHighlight(ctx, sel, zoom);
+    }
+
+    if (activeDraw) {
+      drawActivePreview(ctx, activeDraw, hoverWorld, zoom);
+    }
+
+    if (state.hoverSnap && activeTool === 'sym_station') {
+      const snap = state.hoverSnap;
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(snap.x, snap.y, 9 / zoom, 0, Math.PI * 2);
+      ctx.strokeStyle = snap.color || '#9333ea';
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.75)';
+      ctx.lineWidth = 2.5 / zoom;
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    if (state.hoverEndpointSnap && !activeDraw) {
+      const ep = state.hoverEndpointSnap;
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(ep.x, ep.y, 9 / zoom, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(22, 163, 74, 0.22)';
+      ctx.strokeStyle = '#16a34a';
+      ctx.lineWidth = 2.4 / zoom;
+      ctx.fill();
+      ctx.stroke();
+
+      const contText = t('continueVerb');
+      ctx.font = `bold ${11 / zoom}px sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'bottom';
+      ctx.lineWidth = 3 / zoom;
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.95)';
+      ctx.strokeText(contText, ep.x, ep.y - 12 / zoom);
+      ctx.fillStyle = '#15803d';
+      ctx.fillText(contText, ep.x, ep.y - 12 / zoom);
+      ctx.restore();
+    }
+
+    if (brushCursor && (activeTool === 'terrain-up' || activeTool === 'terrain-down' || activeTool === 'eraser')) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(brushCursor.x, brushCursor.y, brushCursor.radius, 0, Math.PI * 2);
+      ctx.strokeStyle =
+        activeTool === 'terrain-up'
+          ? 'rgba(221, 115, 44, 0.9)'
+          : activeTool === 'terrain-down'
+          ? 'rgba(47, 102, 190, 0.9)'
+          : 'rgba(220, 38, 38, 0.9)';
+      ctx.fillStyle =
+        activeTool === 'terrain-up'
+          ? 'rgba(221, 115, 44, 0.12)'
+          : activeTool === 'terrain-down'
+          ? 'rgba(47, 102, 190, 0.12)'
+          : 'rgba(220, 38, 38, 0.12)';
+      ctx.lineWidth = 2 / zoom;
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  ctx.restore(); // End map sheet clip
+
+  // Crisp map sheet neatline border
+  ctx.strokeStyle = '#607391';
+  ctx.lineWidth = 1.5 / zoom;
+  ctx.strokeRect(0, 0, worldW, worldH);
+
+  ctx.restore();
+}
+
+function drawCoordinateGrid(ctx, terrain) {
+  const worldW = terrain.worldW;
+  const worldH = terrain.worldH;
+  const pxPerKm = terrain.pxPerKm;
+  const maxKm = Math.max(terrain.widthKm, terrain.heightKm);
+
+  // Pick a clean grid interval in km so there are ~6 to 15 grid divisions across the sheet
+  const candidates = [0.25, 0.5, 1, 2, 5, 10, 20, 50];
+  let gridKm = 1;
+  for (const c of candidates) {
+    if (maxKm / c <= 16) {
+      gridKm = c;
+      break;
+    }
+  }
+  const step = gridKm * pxPerKm;
+
+  ctx.save();
+  ctx.strokeStyle = 'rgba(130, 152, 180, 0.25)';
+  ctx.lineWidth = 0.8;
+  ctx.beginPath();
+  for (let x = step; x < worldW - 1; x += step) {
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x, worldH);
+  }
+  for (let y = step; y < worldH - 1; y += step) {
+    ctx.moveTo(0, y);
+    ctx.lineTo(worldW, y);
+  }
+  ctx.stroke();
+
+  // Subtle crosshairs at intersections
+  ctx.strokeStyle = 'rgba(95, 120, 155, 0.35)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  for (let x = step; x < worldW - 1; x += step) {
+    for (let y = step; y < worldH - 1; y += step) {
+      ctx.moveTo(x - 5, y);
+      ctx.lineTo(x + 5, y);
+      ctx.moveTo(x, y - 5);
+      ctx.lineTo(x, y + 5);
+    }
+  }
+  ctx.stroke();
+
+  // Subtle km coordinate ticks along top & left margin
+  ctx.font = '600 10px sans-serif';
+  ctx.fillStyle = 'rgba(71, 85, 105, 0.65)';
+  ctx.textBaseline = 'top';
+  ctx.textAlign = 'center';
+  for (let k = 1; k * step < worldW - 20; k++) {
+    const val = +(k * gridKm).toFixed(2);
+    ctx.fillText(`${val}km`, k * step, 6);
+  }
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  for (let k = 1; k * step < worldH - 20; k++) {
+    const val = +(k * gridKm).toFixed(2);
+    ctx.fillText(`${val}km`, 6, k * step);
+  }
+  ctx.restore();
+}
+
+function drawCoastlineStrokes(ctx, polylines) {
+  if (!polylines || polylines.length === 0) return;
+  ctx.save();
+  ctx.strokeStyle = '#2d6fa6';
+  ctx.lineWidth = 1.6;
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  for (const line of polylines) {
+    if (line.length < 2) continue;
+    ctx.moveTo(line[0].x, line[0].y);
+    for (let i = 1; i < line.length; i++) {
+      ctx.lineTo(line[i].x, line[i].y);
+    }
+  }
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawTerrainContours(ctx, contours) {
+  if (!contours || contours.length === 0) return;
+  ctx.save();
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+
+  // Pass 1: Intermediate contours (주곡선)
+  ctx.strokeStyle = '#8db88b';
+  ctx.lineWidth = 0.85;
+  ctx.beginPath();
+  for (const c of contours) {
+    if (c.isIndex) continue;
+    for (const line of c.polylines) {
+      if (line.length < 2) continue;
+      ctx.moveTo(line[0].x, line[0].y);
+      for (let i = 1; i < line.length; i++) {
+        ctx.lineTo(line[i].x, line[i].y);
+      }
+    }
+  }
+  ctx.stroke();
+
+  // Pass 2: Index contours (계곡선) + Elevation Labels
+  ctx.strokeStyle = '#5a8e58';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  for (const c of contours) {
+    if (!c.isIndex) continue;
+    for (const line of c.polylines) {
+      if (line.length < 2) continue;
+      ctx.moveTo(line[0].x, line[0].y);
+      for (let i = 1; i < line.length; i++) {
+        ctx.lineTo(line[i].x, line[i].y);
+      }
+    }
+  }
+  ctx.stroke();
+
+  // Index contour elevation numbers (like 100, 150, 200 in Images 2 & 3)
+  ctx.font = '600 10px "Pretendard", "Apple SD Gothic Neo", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  for (const c of contours) {
+    if (!c.isIndex) continue;
+    for (const line of c.polylines) {
+      if (line.length < 18) continue;
+      const midIdx = Math.floor(line.length / 2);
+      const p1 = line[Math.max(0, midIdx - 2)];
+      const p2 = line[Math.min(line.length - 1, midIdx + 2)];
+      const pt = line[midIdx];
+      let angle = Math.atan2(p2.y - p1.y, p2.x - p1.x);
+      if (angle > Math.PI / 2 || angle < -Math.PI / 2) angle += Math.PI;
+
+      ctx.save();
+      ctx.translate(pt.x, pt.y);
+      ctx.rotate(angle);
+      const label = `${Math.round(c.level)}`;
+      ctx.lineWidth = 3.5;
+      ctx.strokeStyle = '#fcfcf7';
+      ctx.strokeText(label, 0, 0);
+      ctx.fillStyle = '#477645';
+      ctx.fillText(label, 0, 0);
+      ctx.restore();
+    }
+  }
+  ctx.restore();
+}
+
+function drawManualContour(ctx, f) {
+  if (!f.points || f.points.length < 2) return;
+  ctx.save();
+  const isIndex = f.props?.indexContour !== false;
+  ctx.strokeStyle = isIndex ? '#5a8e58' : '#8db88b';
+  ctx.lineWidth = isIndex ? 1.6 : 0.9;
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+  tracePolyline(ctx, f.points, f.props?.smooth !== false, false);
+  ctx.stroke();
+
+  if (isIndex && f.props?.elevation != null && f.props.elevation !== '') {
+    const mid = getPolylineMidpoint(f.points);
+    let ang = mid.angle;
+    if (ang > Math.PI / 2 || ang < -Math.PI / 2) ang += Math.PI;
+    ctx.translate(mid.x, mid.y);
+    ctx.rotate(ang);
+    ctx.font = '600 10px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineWidth = 3.5;
+    ctx.strokeStyle = '#fcfcf7';
+    ctx.strokeText(String(f.props.elevation), 0, 0);
+    ctx.fillStyle = '#477645';
+    ctx.fillText(String(f.props.elevation), 0, 0);
+  }
+  ctx.restore();
+}
+
+function drawZoneFeature(ctx, f) {
+  if (!f.points || f.points.length < 3) return;
+  ctx.save();
+  tracePolyline(ctx, f.points, false, true);
+
+  switch (f.type) {
+    case 'zone_urban':
+      ctx.fillStyle = 'rgba(247, 206, 224, 0.42)';
+      ctx.fill();
+      ctx.strokeStyle = '#e06299';
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+      break;
+    case 'zone_water':
+      ctx.fillStyle = '#bce2f7';
+      ctx.fill();
+      ctx.strokeStyle = '#2d6fa6';
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+      break;
+    case 'zone_natpark':
+      ctx.fillStyle = 'rgba(253, 186, 116, 0.22)';
+      ctx.fill();
+      ctx.setLineDash([7, 4]);
+      ctx.strokeStyle = '#ea580c';
+      ctx.lineWidth = 1.8;
+      ctx.stroke();
+      break;
+    case 'zone_greenbelt':
+      ctx.fillStyle = 'rgba(134, 239, 172, 0.25)';
+      ctx.fill();
+      ctx.setLineDash([7, 4]);
+      ctx.strokeStyle = '#16a34a';
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+      break;
+    case 'zone_wetland': {
+      ctx.fillStyle = 'rgba(186, 230, 253, 0.35)';
+      ctx.fill();
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.clip();
+      // Draw marsh grass dashes inside
+      const xs = f.points.map((p) => p.x);
+      const ys = f.points.map((p) => p.y);
+      const minX = Math.min(...xs);
+      const maxX = Math.max(...xs);
+      const minY = Math.min(...ys);
+      const maxY = Math.max(...ys);
+      ctx.strokeStyle = '#0284c7';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (let y = minY + 10; y < maxY; y += 16) {
+        const shift = ((y / 16) % 2) * 12;
+        for (let x = minX + shift; x < maxX; x += 26) {
+          ctx.moveTo(x - 6, y);
+          ctx.lineTo(x + 6, y);
+          ctx.moveTo(x - 3, y - 3);
+          ctx.lineTo(x + 3, y - 3);
+        }
+      }
+      ctx.stroke();
+      break;
+    }
+    case 'zone_desert': {
+      ctx.fillStyle = 'rgba(253, 230, 138, 0.32)';
+      ctx.fill();
+      ctx.clip();
+      const xs = f.points.map((p) => p.x);
+      const ys = f.points.map((p) => p.y);
+      const minX = Math.min(...xs);
+      const maxX = Math.max(...xs);
+      const minY = Math.min(...ys);
+      const maxY = Math.max(...ys);
+      ctx.fillStyle = '#92400e';
+      for (let y = minY + 6; y < maxY; y += 12) {
+        const shift = ((y / 12) % 2) * 6;
+        for (let x = minX + shift; x < maxX; x += 14) {
+          ctx.fillRect(x, y, 1.5, 1.5);
+        }
+      }
+      break;
+    }
+    case 'zone_glacier':
+      ctx.fillStyle = '#e0f2fe';
+      ctx.fill();
+      ctx.setLineDash([4, 3]);
+      ctx.strokeStyle = '#0284c7';
+      ctx.lineWidth = 1.8;
+      ctx.stroke();
+      break;
+    case 'zone_coral':
+      ctx.fillStyle = 'rgba(254, 205, 211, 0.28)';
+      ctx.fill();
+      ctx.setLineDash([3, 3]);
+      ctx.strokeStyle = '#e11d48';
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+      break;
+  }
+
+  ctx.setLineDash([]);
+  // Optional centered zone label
+  if (f.props?.label) {
+    const c = getPolygonCentroid(f.points);
+    drawHaloText(
+      ctx,
+      f.props.label,
+      c.x,
+      c.y,
+      f.type === 'zone_water' ? '#16669c' : '#334155',
+      13,
+      f.type === 'zone_water' ? 'italic 700' : '600'
+    );
+  }
+  ctx.restore();
+}
+
+function drawWaterway(ctx, f) {
+  if (!f.points || f.points.length < 2) return;
+  ctx.save();
+  const w = Number(f.props?.width) || 3;
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+
+  if (f.type === 'river') {
+    // Crisp dark river bank + light sky-blue core for wider rivers
+    if (w >= 4) {
+      ctx.strokeStyle = '#2d6fa6';
+      ctx.lineWidth = w + 1.4;
+      tracePolyline(ctx, f.points, f.props?.smooth !== false, false);
+      ctx.stroke();
+      ctx.strokeStyle = '#9dd5f7';
+      ctx.lineWidth = w - 0.6;
+      tracePolyline(ctx, f.points, f.props?.smooth !== false, false);
+      ctx.stroke();
+    } else {
+      ctx.strokeStyle = '#2e86c1';
+      ctx.lineWidth = w;
+      tracePolyline(ctx, f.points, f.props?.smooth !== false, false);
+      ctx.stroke();
+    }
+  } else if (f.type === 'canal') {
+    ctx.strokeStyle = '#0284c7';
+    ctx.lineWidth = 2.6;
+    tracePolyline(ctx, f.points, f.props?.smooth !== false, false);
+    ctx.stroke();
+    const samples = samplePolyline(f.points, 12);
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    for (const s of samples) {
+      const nx = -Math.sin(s.angle) * 4;
+      const ny = Math.cos(s.angle) * 4;
+      ctx.moveTo(s.x, s.y);
+      ctx.lineTo(s.x + nx, s.y + ny);
+    }
+    ctx.stroke();
+  }
+
+  if (f.props?.label) {
+    const mid = getPolylineMidpoint(f.points);
+    drawHaloText(ctx, f.props.label, mid.x, mid.y - 10, '#16669c', 11.5, 'italic 600');
+  }
+  ctx.restore();
+}
+
+function drawBuildingFeature(ctx, f) {
+  ctx.save();
+  ctx.translate(f.x, f.y);
+  if (f.props?.rotation) ctx.rotate((Number(f.props.rotation) * Math.PI) / 180);
+  const w = f.w || 26;
+  const h = f.h || 14;
+  ctx.fillStyle = '#4f5a69';
+  ctx.strokeStyle = '#2c3440';
+  ctx.lineWidth = 0.9;
+  ctx.fillRect(-w / 2, -h / 2, w, h);
+  ctx.strokeRect(-w / 2, -h / 2, w, h);
+  ctx.restore();
+
+  if (f.props?.label) {
+    drawHaloText(ctx, f.props.label, f.x, f.y + (f.h || 14) / 2 + 10, '#1f2937', 10.5, '600');
+  }
+}
+
+function drawAllRoads(ctx, features) {
+  const allRoads = features
+    .filter((f) => f.kind === 'line' && ROAD_STYLES[f.type])
+    .sort((a, b) => (ROAD_HIERARCHY[a.type] || 0) - (ROAD_HIERARCHY[b.type] || 0));
+
+  if (allRoads.length === 0) return;
+
+  const drawRoadPassGroup = (roads, isUnopened) => {
+    if (roads.length === 0) return;
+    ctx.save();
+    ctx.lineJoin = 'round';
+    ctx.lineCap = isUnopened ? 'butt' : 'round';
+    ctx.setLineDash(isUnopened ? [12, 8] : []);
+    if (isUnopened) ctx.globalAlpha = 0.85;
+
+    // Pass 1: Outer Casings
+    for (const r of roads) {
+      const st = ROAD_STYLES[r.type];
+      ctx.strokeStyle = st.outer;
+      ctx.lineWidth = st.outerW;
+      tracePolyline(ctx, r.points, r.props?.smooth !== false, false);
+      ctx.stroke();
+    }
+
+    // Pass 2: Inner Road Cores
+    for (const r of roads) {
+      const st = ROAD_STYLES[r.type];
+      ctx.strokeStyle = isUnopened ? '#fcfcf7' : st.inner;
+      ctx.lineWidth = st.innerW;
+      tracePolyline(ctx, r.points, r.props?.smooth !== false, false);
+      ctx.stroke();
+    }
+
+    // Pass 3: Expressway Center Line
+    for (const r of roads) {
+      const st = ROAD_STYLES[r.type];
+      if (!st.center) continue;
+      ctx.strokeStyle = st.center;
+      ctx.lineWidth = st.centerW;
+      tracePolyline(ctx, r.points, r.props?.smooth !== false, false);
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  };
+
+  const unopenedRoads = allRoads.filter((r) => !!r.props?.unopened);
+  const openedRoads = allRoads.filter((r) => !r.props?.unopened);
+
+  drawRoadPassGroup(unopenedRoads, true);
+  drawRoadPassGroup(openedRoads, false);
+
+  // Pass 4: Road Route Shields (e.g., 315, 317, 1) & Road Names
+  ctx.save();
+  for (const r of allRoads) {
+    const routeNo = r.props?.routeNo;
+    const label = r.props?.label;
+    if (routeNo) {
+      const mid = getPolylineMidpoint(r.points);
+      drawRouteShield(ctx, r.type, String(routeNo), mid.x, mid.y);
+    }
+    if (label) {
+      const idx = Math.floor(r.points.length * 0.35);
+      const pt = r.points[Math.min(r.points.length - 1, idx)];
+      drawHaloText(ctx, label, pt.x, pt.y - 12, '#334155', 11, '600');
+    }
+  }
+  ctx.restore();
+}
+
+function drawRouteShield(ctx, roadType, code, x, y) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.font = 'bold 10px sans-serif';
+  const tw = Math.max(18, ctx.measureText(code).width + 8);
+  const th = 14;
+
+  if (roadType === 'road_expressway') {
+    // Classic red-top / blue-bottom expressway shield
+    ctx.fillStyle = '#1d4ed8';
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 1.4;
+    roundRect(ctx, -tw / 2, -th / 2, tw, th, 4);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#dc2626';
+    roundRect(ctx, -tw / 2, -th / 2, tw, 4.5, 2);
+    ctx.fill();
+    ctx.fillStyle = '#ffffff';
+  } else if (roadType === 'road_national') {
+    // Classic Korean yellow/blue oval-rect shield like 315 in Image 2
+    ctx.fillStyle = '#facc15';
+    ctx.strokeStyle = '#1e3a8a';
+    ctx.lineWidth = 1.4;
+    roundRect(ctx, -tw / 2, -th / 2, tw, th, 3);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#111827';
+  } else {
+    ctx.fillStyle = '#ffffff';
+    ctx.strokeStyle = '#b45309';
+    ctx.lineWidth = 1.2;
+    roundRect(ctx, -tw / 2, -th / 2, tw, th, 3);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#78350f';
+  }
+
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(code, 0, 1);
+  ctx.restore();
+}
+
+function drawRailway(ctx, f) {
+  if (!f.points || f.points.length < 2) return;
+  ctx.save();
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'butt';
+  const smooth = f.props?.smooth !== false;
+  const isUnopened = !!f.props?.unopened;
+
+  if (f.type === 'rail_hsr') {
+    if (isUnopened) {
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+      ctx.lineWidth = 4.8;
+      ctx.setLineDash([10, 7]);
+      tracePolyline(ctx, f.points, smooth, false);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#2563eb';
+      ctx.lineWidth = 3;
+      ctx.setLineDash([10, 7]);
+      tracePolyline(ctx, f.points, smooth, false);
+      ctx.stroke();
+    } else {
+      ctx.strokeStyle = '#1d4ed8';
+      ctx.lineWidth = 4;
+      tracePolyline(ctx, f.points, smooth, false);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 2.2;
+      ctx.setLineDash([10, 10]);
+      tracePolyline(ctx, f.points, smooth, false);
+      ctx.stroke();
+    }
+  } else if (f.type === 'rail_double') {
+    if (isUnopened) {
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+      ctx.lineWidth = 4.6;
+      ctx.setLineDash([10, 7]);
+      tracePolyline(ctx, f.points, smooth, false);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#1f2937';
+      ctx.lineWidth = 3.2;
+      ctx.setLineDash([10, 7]);
+      tracePolyline(ctx, f.points, smooth, false);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#fcfcf7';
+      ctx.lineWidth = 1.2;
+      ctx.setLineDash([10, 7]);
+      tracePolyline(ctx, f.points, smooth, false);
+      ctx.stroke();
+    } else {
+      ctx.strokeStyle = '#111827';
+      ctx.lineWidth = 3.6;
+      tracePolyline(ctx, f.points, smooth, false);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([9, 9]);
+      tracePolyline(ctx, f.points, smooth, false);
+      ctx.stroke();
+    }
+  } else if (f.type === 'rail_single') {
+    ctx.strokeStyle = '#111827';
+    ctx.lineWidth = 1.5;
+    if (isUnopened) ctx.setLineDash([10, 7]);
+    tracePolyline(ctx, f.points, smooth, false);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    const curvePts = flattenCurvePoints(f.points, smooth);
+    const samples = isUnopened ? samplePolyline(curvePts, 17, 5) : samplePolyline(curvePts, 10);
+    ctx.beginPath();
+    ctx.lineWidth = 1.3;
+    for (const s of samples) {
+      const nx = -Math.sin(s.angle) * 3.5;
+      const ny = Math.cos(s.angle) * 3.5;
+      ctx.moveTo(s.x - nx, s.y - ny);
+      ctx.lineTo(s.x + nx, s.y + ny);
+    }
+    ctx.stroke();
+  } else if (f.type === 'rail_subway') {
+    const color = f.props?.color || '#9333ea';
+    ctx.lineCap = isUnopened ? 'butt' : 'round';
+    if (isUnopened) ctx.setLineDash([10, 7]);
+    // Crisp white casing under subway line so any chosen line color stays legible
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+    ctx.lineWidth = 4.6;
+    tracePolyline(ctx, f.points, smooth, false);
+    ctx.stroke();
+
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 2.8;
+    tracePolyline(ctx, f.points, smooth, false);
+    ctx.stroke();
+  }
+
+  ctx.setLineDash([]);
+  if (f.props?.label) {
+    const mid = getPolylineMidpoint(f.points);
+    drawHaloText(ctx, f.props.label, mid.x, mid.y - 10, '#1e293b', 11, '600');
+  }
+  ctx.restore();
+}
+
+function drawSpecialLine(ctx, f) {
+  if (!f.points || f.points.length < 2) return;
+  ctx.save();
+  const smooth = f.props?.smooth !== false;
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+
+  switch (f.type) {
+    case 'levee': {
+      ctx.strokeStyle = '#c26d1f';
+      ctx.lineWidth = 2;
+      tracePolyline(ctx, f.points, smooth, false);
+      ctx.stroke();
+      const samples = samplePolyline(f.points, 7);
+      ctx.lineWidth = 1.1;
+      ctx.beginPath();
+      for (const s of samples) {
+        const nx = -Math.sin(s.angle) * 3.5;
+        const ny = Math.cos(s.angle) * 3.5;
+        ctx.moveTo(s.x - nx, s.y - ny);
+        ctx.lineTo(s.x + nx, s.y + ny);
+      }
+      ctx.stroke();
+      break;
+    }
+    case 'wall': {
+      ctx.strokeStyle = '#374151';
+      ctx.lineWidth = 1.8;
+      tracePolyline(ctx, f.points, smooth, false);
+      ctx.stroke();
+      const samples = samplePolyline(f.points, 12);
+      ctx.fillStyle = '#374151';
+      for (const s of samples) {
+        ctx.save();
+        ctx.translate(s.x, s.y);
+        ctx.rotate(s.angle);
+        ctx.fillRect(-3, -4.5, 6, 4.5);
+        ctx.restore();
+      }
+      break;
+    }
+    case 'route_sea':
+      ctx.strokeStyle = '#2563eb';
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([7, 5]);
+      tracePolyline(ctx, f.points, smooth, false);
+      ctx.stroke();
+      break;
+    case 'route_air':
+      ctx.strokeStyle = '#ec4899';
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([9, 5]);
+      tracePolyline(ctx, f.points, smooth, false);
+      ctx.stroke();
+      break;
+    case 'pipe_oil':
+    case 'pipe_gas': {
+      ctx.strokeStyle = f.type === 'pipe_gas' ? '#e11d48' : '#111827';
+      ctx.lineWidth = 1.6;
+      tracePolyline(ctx, f.points, smooth, false);
+      ctx.stroke();
+      const samples = samplePolyline(f.points, 18);
+      ctx.beginPath();
+      for (const s of samples) {
+        const nx = -Math.sin(s.angle) * 4;
+        const ny = Math.cos(s.angle) * 4;
+        ctx.moveTo(s.x - nx, s.y - ny);
+        ctx.lineTo(s.x + nx, s.y + ny);
+      }
+      ctx.stroke();
+      break;
+    }
+  }
+  ctx.setLineDash([]);
+  if (f.props?.label) {
+    const mid = getPolylineMidpoint(f.points);
+    drawHaloText(ctx, f.props.label, mid.x, mid.y - 10, '#334155', 11, '600');
+  }
+  ctx.restore();
+}
+
+function drawBoundary(ctx, f) {
+  if (!f.points || f.points.length < 2) return;
+  ctx.save();
+  const smooth = f.props?.smooth !== false;
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'butt';
+
+  switch (f.type) {
+    case 'bound_national':
+      ctx.strokeStyle = 'rgba(190, 24, 93, 0.22)';
+      ctx.lineWidth = 9;
+      tracePolyline(ctx, f.points, smooth, false);
+      ctx.stroke();
+      ctx.strokeStyle = '#831843';
+      ctx.lineWidth = 2.6;
+      ctx.setLineDash([14, 4, 3, 4]);
+      tracePolyline(ctx, f.points, smooth, false);
+      ctx.stroke();
+      break;
+    case 'bound_province':
+      ctx.strokeStyle = 'rgba(147, 51, 234, 0.14)';
+      ctx.lineWidth = 6.5;
+      tracePolyline(ctx, f.points, smooth, false);
+      ctx.stroke();
+      ctx.strokeStyle = '#7e22ce';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([11, 3, 2, 3, 2, 3]);
+      tracePolyline(ctx, f.points, smooth, false);
+      ctx.stroke();
+      break;
+    case 'bound_city':
+      ctx.strokeStyle = '#4c1d95';
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([9, 3, 2, 3]);
+      tracePolyline(ctx, f.points, smooth, false);
+      ctx.stroke();
+      break;
+    case 'bound_town':
+      ctx.strokeStyle = '#6b7280';
+      ctx.lineWidth = 1.2;
+      ctx.setLineDash([6, 2.5, 1.5, 2.5, 1.5, 2.5]);
+      tracePolyline(ctx, f.points, smooth, false);
+      ctx.stroke();
+      break;
+    case 'bound_disputed':
+      ctx.strokeStyle = '#dc2626';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([4, 4]);
+      tracePolyline(ctx, f.points, smooth, false);
+      ctx.stroke();
+      break;
+    case 'bound_state':
+      ctx.strokeStyle = '#9333ea';
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([3, 3]);
+      tracePolyline(ctx, f.points, smooth, false);
+      ctx.stroke();
+      break;
+  }
+
+  ctx.setLineDash([]);
+  ctx.restore();
+}
+
+function drawPointFeature(ctx, f) {
+  ctx.save();
+  const scale = Number(f.props?.scale) || 1.15;
+  const rot = Number(f.props?.rotation) || 0;
+  drawPointSymbol(ctx, f.type, f.x, f.y, scale, rot, f.props || {});
+
+  if (f.props?.label) {
+    const isElev = f.type === 'sym_spot_elev' || f.type === 'sym_triangulation';
+    const color = f.type === 'sym_spot_elev' ? '#dc2626' : '#111827';
+    const offsetX = isElev ? 10 : 0;
+    const offsetY = isElev ? 1 : f.type === 'sym_station' ? 14 : 15;
+    const align = isElev ? 'left' : 'center';
+    const weight = f.type === 'sym_station' ? '700' : '600';
+    drawHaloText(ctx, f.props.label, f.x + offsetX, f.y + offsetY, color, isElev ? 11 : 11.5, weight, align);
+  }
+  ctx.restore();
+}
+
+function drawLabelFeature(ctx, f) {
+  const text = f.props?.label || '지명';
+  const style = f.props?.labelStyle || 'area';
+  const fontSize = Number(f.props?.fontSize) || 15;
+  const rot = Number(f.props?.rotation) || 0;
+
+  ctx.save();
+  ctx.translate(f.x, f.y);
+  if (rot) ctx.rotate((rot * Math.PI) / 180);
+
+  let color = '#1f2937';
+  let weight = '700';
+  if (style === 'water') {
+    color = '#16669c';
+    weight = 'italic 700';
+  } else if (style === 'mountain') {
+    color = '#2b3a2e';
+    weight = '700';
+  } else if (style === 'facility') {
+    color = '#111827';
+    weight = '600';
+  }
+
+  drawHaloText(ctx, text, 0, 0, color, fontSize, weight, 'center');
+  ctx.restore();
+}
+
+function drawHaloText(ctx, text, x, y, color = '#111827', size = 12, weight = '600', align = 'center') {
+  ctx.save();
+  ctx.font = `${weight} ${size}px "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif`;
+  ctx.textAlign = align;
+  ctx.textBaseline = 'middle';
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = 3.5;
+  ctx.strokeStyle = 'rgba(252, 252, 247, 0.94)';
+  ctx.strokeText(text, x, y);
+  ctx.fillStyle = color;
+  ctx.fillText(text, x, y);
+  ctx.restore();
+}
+
+export function getBuildingRotateHandle(f, zoom = 1) {
+  const rad = ((Number(f.props?.rotation) || 0) * Math.PI) / 180;
+  const dist = (f.h || 14) / 2 + 22 / zoom;
+  // Local top direction (0, -dist) rotated by rad
+  return {
+    x: f.x + Math.sin(rad) * dist,
+    y: f.y - Math.cos(rad) * dist
+  };
+}
+
+function drawSelectionHighlight(ctx, f, zoom) {
+  ctx.save();
+  ctx.strokeStyle = '#dd732c';
+  ctx.lineWidth = 2 / zoom;
+  ctx.setLineDash([5 / zoom, 4 / zoom]);
+
+  if (f.kind === 'point' || f.kind === 'label') {
+    ctx.strokeRect(f.x - 16, f.y - 16, 32, 32);
+  } else if (f.kind === 'building') {
+    const hw = (f.w || 26) / 2 + 4 / zoom;
+    const hh = (f.h || 14) / 2 + 4 / zoom;
+    const stemLen = 18 / zoom;
+
+    ctx.save();
+    ctx.translate(f.x, f.y);
+    if (f.props?.rotation) ctx.rotate((Number(f.props.rotation) * Math.PI) / 180);
+    ctx.strokeRect(-hw, -hh, hw * 2, hh * 2);
+
+    // Stem to rotation handle
+    ctx.setLineDash([]);
+    ctx.beginPath();
+    ctx.moveTo(0, -hh);
+    ctx.lineTo(0, -hh - stemLen);
+    ctx.strokeStyle = '#dd732c';
+    ctx.lineWidth = 1.6 / zoom;
+    ctx.stroke();
+
+    // Circular rotation handle
+    ctx.beginPath();
+    ctx.arc(0, -hh - stemLen, 6.5 / zoom, 0, Math.PI * 2);
+    ctx.fillStyle = '#ffffff';
+    ctx.fill();
+    ctx.strokeStyle = '#dd732c';
+    ctx.lineWidth = 2 / zoom;
+    ctx.stroke();
+
+    // Tiny rotation arc inside handle
+    ctx.beginPath();
+    ctx.arc(0, -hh - stemLen, 3 / zoom, -Math.PI * 0.7, Math.PI * 0.6);
+    ctx.strokeStyle = '#dd732c';
+    ctx.lineWidth = 1.3 / zoom;
+    ctx.stroke();
+    ctx.restore();
+  } else if (f.points && f.points.length >= 2) {
+    ctx.beginPath();
+    ctx.moveTo(f.points[0].x, f.points[0].y);
+    for (let i = 1; i < f.points.length; i++) {
+      ctx.lineTo(f.points[i].x, f.points[i].y);
+    }
+    if (f.kind === 'polygon') ctx.closePath();
+    ctx.stroke();
+
+    ctx.setLineDash([]);
+    for (const p of f.points) {
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = '#dd732c';
+      ctx.lineWidth = 1.8 / zoom;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, 4.5 / zoom, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+}
+
+function drawActivePreview(ctx, activeDraw, hoverWorld, zoom) {
+  ctx.save();
+  if (activeDraw.mode === 'building' && activeDraw.start && hoverWorld) {
+    const x = Math.min(activeDraw.start.x, hoverWorld.x);
+    const y = Math.min(activeDraw.start.y, hoverWorld.y);
+    const w = Math.max(8, Math.abs(hoverWorld.x - activeDraw.start.x));
+    const h = Math.max(8, Math.abs(hoverWorld.y - activeDraw.start.y));
+    ctx.fillStyle = 'rgba(79, 90, 105, 0.55)';
+    ctx.strokeStyle = '#dd732c';
+    ctx.lineWidth = 1.5 / zoom;
+    ctx.fillRect(x, y, w, h);
+    ctx.strokeRect(x, y, w, h);
+    ctx.restore();
+    return;
+  }
+
+  const pts = [...(activeDraw.points || [])];
+  if (hoverWorld) pts.push(hoverWorld);
+  if (pts.length >= 2) {
+    ctx.strokeStyle = '#dd732c';
+    ctx.lineWidth = 2.2 / zoom;
+    ctx.setLineDash([6 / zoom, 4 / zoom]);
+    tracePolyline(ctx, pts, activeDraw.smooth, activeDraw.mode === 'polygon' && pts.length >= 3);
+    ctx.stroke();
+  }
+  ctx.setLineDash([]);
+  for (const p of activeDraw.points || []) {
+    ctx.fillStyle = '#dd732c';
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, 4 / zoom, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+function roundRect(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+  ctx.lineTo(x + w, y + h - r);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  ctx.lineTo(x + r, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+}
+
+/**
+ * Compute dynamic scale bar values directly from the map's km scale (pxPerKm) and current zoom.
+ */
+export function computeScaleBarInfo(pxPerKm, zoom) {
+  const screenPxPerKm = Math.max(0.01, pxPerKm * zoom);
+
+  // Choose a nice round total distance around 100..250 screen px
+  const candidatesKm = [0.05, 0.1, 0.2, 0.4, 0.5, 1, 2, 3, 5, 10, 20, 30, 50, 100, 200];
+  let bestKm = 3;
+  let bestDiff = Infinity;
+  for (const km of candidatesKm) {
+    const px = km * screenPxPerKm;
+    const diff = Math.abs(px - 170);
+    if (px >= 85 && px <= 260 && diff < bestDiff) {
+      bestDiff = diff;
+      bestKm = km;
+    }
+  }
+  const barPx = Math.round(bestKm * screenPxPerKm);
+  // True physical screen scale at 96 DPI (37.795 px/cm; 1 km = 100,000 cm -> 3,779,527 px)
+  const effectiveRatio = Math.max(100, Math.round(3779527 / screenPxPerKm));
+
+  const fmt = (km) => (km < 1 ? `${Math.round(km * 1000)}m` : `${km}km`);
+  return {
+    barPx: Math.max(70, Math.min(280, barPx)),
+    halfLabel: fmt(bestKm / 2),
+    fullLabel: fmt(bestKm),
+    ratioText: `1 : ${effectiveRatio.toLocaleString('en-US')}`
+  };
+}

@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="bgGrad" x1="6" y1="4" x2="58" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2c5eb8"/>
+      <stop offset="55%" stop-color="#1d3f7a"/>
+      <stop offset="100%" stop-color="#152b54"/>
+    </linearGradient>
+    <linearGradient id="foldGrad" x1="12" y1="16" x2="52" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#f8fbff"/>
+      <stop offset="100%" stop-color="#dce9f9"/>
+    </linearGradient>
+    <linearGradient id="accentGrad" x1="20" y1="14" x2="48" y2="46" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ff944d"/>
+      <stop offset="100%" stop-color="#e05c19"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Rounded Squircle Base -->
+  <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#bgGrad)"/>
+  <rect x="3" y="3" width="58" height="58" rx="14" stroke="#6ea6ff" stroke-opacity="0.35" stroke-width="2"/>
+
+  <!-- Folded Topographic Map Sheet -->
+  <path d="M12 20.5 L25.5 15 L38.5 20.5 L52 15 V44.5 L38.5 50 L25.5 44.5 L12 50 Z" fill="url(#foldGrad)"/>
+  <!-- Fold Crease Shading -->
+  <path d="M25.5 15 L38.5 20.5 V50 L25.5 44.5 Z" fill="#bfd6f2" fill-opacity="0.45"/>
+
+  <!-- Topographic Contour Loops -->
+  <path d="M14.5 38 C20 35, 22 39, 25.5 37 C29 35, 34 39, 38.5 36.5 C43 34, 46 37, 49.5 34.5" stroke="#5b9666" stroke-width="1.8" stroke-linecap="round" fill="none"/>
+  <path d="M14.5 43.5 C20.5 41, 23 44.5, 28 42.5 C33 40.5, 35.5 44, 41 41.5 C45 39.8, 47.5 41.5, 49.5 40" stroke="#7eb588" stroke-width="1.4" stroke-linecap="round" fill="none"/>
+
+  <!-- Bold Cartographic Highway / Route Curve -->
+  <path d="M15 33 C22 31, 27 24, 34 26.5 C40 28.5, 44 25, 49 21" stroke="#ffffff" stroke-width="4.2" stroke-linecap="round" fill="none"/>
+  <path d="M15 33 C22 31, 27 24, 34 26.5 C40 28.5, 44 25, 49 21" stroke="url(#accentGrad)" stroke-width="2.4" stroke-linecap="round" fill="none"/>
+
+  <!-- Compass North Pin / Peak Badge -->
+  <circle cx="38.5" cy="24" r="9.5" fill="#182f59" stroke="#ffffff" stroke-width="2"/>
+  <path d="M38.5 17.2 L42.4 27.6 L38.5 25.4 L34.6 27.6 Z" fill="url(#accentGrad)"/>
+  <circle cx="38.5" cy="24" r="1.4" fill="#ffffff"/>
+</svg>

@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>가상 지도 제작기 — Korean Cartography Studio</title>
+  <link rel="icon" type="image/svg+xml" href="assets/logo.svg" />
+  <link rel="stylesheet" href="css/styles.css" />
+</head>
+<body>
+  <div id="app">
+    <!-- Top Compact Toolbar -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="brand">
+          <img src="assets/logo.svg" alt="Virtual Map Studio Logo" class="brand-logo" width="26" height="26" />
+          <span class="brand-title" data-i18n="brandTitle">가상 지도 제작기</span>
+        </div>
+        <div class="topbar-divider"></div>
+        <button id="btn-new-blank" class="top-btn" data-i18n="newBlank" title="깨끗한 백지도로 초기화">새 백지도</button>
+        <button id="btn-load-sample" class="top-btn accent" data-i18n="loadSample" title="실제 지형도 스타일의 예시 지도를 불러옵니다">예시 지도 불러오기</button>
+        <div class="topbar-divider"></div>
+        <button id="btn-undo" class="top-btn" data-i18n="undo" title="실행 취소 (Ctrl/Cmd+Z)" disabled>↶ 되돌리기</button>
+        <button id="btn-redo" class="top-btn" data-i18n="redo" title="다시 실행 (Ctrl/Cmd+Shift+Z)" disabled>↷ 다시실행</button>
+      </div>
+
+      <div class="topbar-center">
+        <div class="layer-toggles" title="레이어 표시/숨기기">
+          <label class="layer-pill"><input type="checkbox" id="layer-terrain" checked /><span data-i18n="layerTerrain">해안·수계</span></label>
+          <label class="layer-pill"><input type="checkbox" id="layer-contours" checked /><span data-i18n="layerContours">등고선</span></label>
+          <label class="layer-pill"><input type="checkbox" id="layer-zones" checked /><span data-i18n="layerZones">구역</span></label>
+          <label class="layer-pill"><input type="checkbox" id="layer-buildings" checked /><span data-i18n="layerBuildings">건물</span></label>
+          <label class="layer-pill"><input type="checkbox" id="layer-roads" checked /><span data-i18n="layerRoads">도로·철도</span></label>
+          <label class="layer-pill"><input type="checkbox" id="layer-boundaries" checked /><span data-i18n="layerBoundaries">경계</span></label>
+          <label class="layer-pill"><input type="checkbox" id="layer-symbols" checked /><span data-i18n="layerSymbols">기호·지명</span></label>
+          <label class="layer-pill"><input type="checkbox" id="layer-grid" checked /><span data-i18n="layerGrid">도엽격자</span></label>
+        </div>
+      </div>
+
+      <div class="topbar-right">
+        <div class="map-size-wrap">
+          <button id="btn-map-size" class="top-btn size-btn" title="지도 크기(km) 설정">지도 크기: 12×9 km ▾</button>
+          <div id="map-size-popover" class="map-size-popover hidden">
+            <div class="popover-title" data-i18n="mapSizeTitle">지도 크기 설정 (km)</div>
+            <div class="size-inputs-row">
+              <label><span data-i18n="widthKm">가로(km)</span>
+                <input type="number" id="input-width-km" min="1" max="500" step="0.5" value="12" />
+              </label>
+              <span class="times-sep">×</span>
+              <label><span data-i18n="heightKm">세로(km)</span>
+                <input type="number" id="input-height-km" min="1" max="500" step="0.5" value="9" />
+              </label>
+            </div>
+            <div class="size-presets">
+              <button type="button" class="preset-chip" data-w="3" data-h="2.25">3×2.25 km</button>
+              <button type="button" class="preset-chip" data-w="6" data-h="4.5">6×4.5 km</button>
+              <button type="button" class="preset-chip" data-w="12" data-h="9">12×9 km</button>
+              <button type="button" class="preset-chip" data-w="24" data-h="18">24×18 km</button>
+              <button type="button" class="preset-chip" data-w="50" data-h="37.5">50×37.5 km</button>
+              <button type="button" class="preset-chip" data-w="100" data-h="75">100×75 km</button>
+            </div>
+            <label class="preserve-check">
+              <input type="checkbox" id="chk-preserve-scale" checked />
+              <span data-i18n="preserveScale">기존 지형·객체 유지</span>
+            </label>
+            <div class="popover-actions">
+              <button type="button" id="btn-apply-size" class="top-btn primary" data-i18n="applySize">크기 적용</button>
+              <button type="button" id="btn-close-size" class="top-btn dark-outline" data-i18n="close">닫기</button>
+            </div>
+          </div>
+        </div>
+        <button id="btn-save-vrmap" class="top-btn" data-i18n="saveVrmap" title="이 사이트에서 다시 열 수 있는 .vrmap 파일로 내보내기">.vrmap 내보내기</button>
+        <button id="btn-load-vrmap" class="top-btn" data-i18n="loadVrmap" title=".vrmap 파일 열기 (캔버스로 드래그도 가능)">.vrmap 열기</button>
+        <input type="file" id="input-load-vrmap" accept=".vrmap,.json,application/json" hidden />
+        <button id="btn-export-png" class="top-btn primary" data-i18n="exportPng" title="현재 지도를 고해상도 PNG 이미지로 저장">PNG 내보내기</button>
+        <select id="select-lang" class="lang-select" title="언어 / Language / 言語">
+          <option value="ko">한국어</option>
+          <option value="en">English</option>
+          <option value="ja">日本語</option>
+        </select>
+      </div>
+    </header>
+
+    <!-- Main Split Workspace -->
+    <main class="workspace">
+      <!-- Left Sidebar (Palette + Terrain Controls + 설명란) -->
+      <aside class="sidebar">
+        <!-- 1. Palette Header & Category Tabs -->
+        <div class="palette-section">
+          <div class="section-header">
+            <span data-i18n="paletteHeader">기호 · 노선 · 경계 팔레트</span>
+            <div class="quick-mode-btns">
+              <button id="tool-select" class="mini-tool-btn" data-tool="select" data-i18n="toolSelect" title="선택 및 이동 (V)">선택</button>
+              <button id="tool-pan" class="mini-tool-btn" data-tool="pan" data-i18n="toolPan" title="지도 이동 (Space+드래그)">손</button>
+              <button id="tool-eraser" class="mini-tool-btn eraser-btn" data-tool="eraser" title="지우개 (E)">
+                <span class="eraser-swatch"></span><span data-i18n="toolEraser">지우개</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="category-tabs" id="category-tabs">
+            <button class="cat-tab active" data-cat="all">전체</button>
+            <button class="cat-tab" data-cat="basic">그리기</button>
+            <button class="cat-tab" data-cat="line">노선·도로</button>
+            <button class="cat-tab" data-cat="boundary">경계</button>
+            <button class="cat-tab" data-cat="korea">우리나라</button>
+            <button class="cat-tab" data-cat="common">공통·세계</button>
+          </div>
+
+          <!-- 5-Column Symbol Grid matching User Sketch -->
+          <div class="symbol-grid" id="symbol-grid"></div>
+        </div>
+
+        <!-- 2. Terrain & Coastline Controls (해안선상승/하락, 등고선상승/하락) -->
+        <div class="terrain-section">
+          <div class="section-header terrain-header">
+            <span data-i18n="terrainHeader">지형 · 해안선 제어</span>
+            <span class="terrain-readout" id="terrain-readout">해수면 0m</span>
+          </div>
+
+          <div class="terrain-controls-grid">
+            <div class="terrain-control-group">
+              <button id="btn-sea-up" class="terrain-action-btn" title="해수면을 높여 해안선을 상승시킵니다 (+10m)">
+                <span class="tri tri-up-blue">▲</span>
+                <span data-i18n="seaUp">해안선상승</span>
+              </button>
+              <button id="btn-sea-down" class="terrain-action-btn" title="해수면을 낮춰 해안선을 하락시킵니다 (-10m)">
+                <span class="tri tri-down-blue">▼</span>
+                <span data-i18n="seaDown">해안선하락</span>
+              </button>
+            </div>
+
+            <div class="terrain-control-group">
+              <button id="btn-contour-up" class="terrain-action-btn brush-btn" data-tool="terrain-up" title="지도 위를 드래그하여 지형을 높이고 등고선을 생성합니다">
+                <span class="tri tri-up-orange">▲</span>
+                <span data-i18n="contourUp">등고선상승</span>
+              </button>
+              <button id="btn-contour-down" class="terrain-action-btn brush-btn" data-tool="terrain-down" title="지도 위를 드래그하여 지형을 낮추거나 계곡·바다를 만듭니다">
+                <span class="tri tri-down-orange">▼</span>
+                <span data-i18n="contourDown">등고선하락</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="terrain-subbar">
+            <button id="btn-gen-terrain" class="sub-chip-btn" data-i18n="genTerrain" title="자연스러운 산지와 해안선 지형을 자동 생성합니다">자동 지형</button>
+            <button id="btn-clear-terrain" class="sub-chip-btn" data-i18n="clearTerrain" title="지형을 평평한 백지로 초기화합니다">지형 평탄화</button>
+            <label class="interval-select-wrap" title="등고선 간격">
+              <span data-i18n="intervalLabel">간격</span>
+              <select id="select-contour-interval">
+                <option value="10" selected>10m</option>
+                <option value="20">20m</option>
+                <option value="50">50m</option>
+              </select>
+            </label>
+          </div>
+        </div>
+
+        <!-- 3. 설명란 (Description & Selected Object Inspector) -->
+        <div class="description-section">
+          <div class="section-header desc-header">
+            <span data-i18n="descHeader">설명란</span>
+            <span id="active-tool-badge" class="tool-badge">선택됨</span>
+          </div>
+          <div class="description-body" id="description-body">
+            <!-- Dynamically populated with tool info & property editor -->
+          </div>
+        </div>
+      </aside>
+
+      <!-- Right Map Viewport with Top & Right Scrollbars and Bottom-Right Scale Bar -->
+      <section class="canvas-workspace">
+        <!-- Top Horizontal Scrollbar (blue track + orange thumb) -->
+        <div class="h-scrollbar-area">
+          <div class="scroll-track h-track" id="h-scroll-track" title="좌우 이동 스크롤바">
+            <span class="scroll-arrow left">◀</span>
+            <div class="scroll-thumb h-thumb" id="h-scroll-thumb"></div>
+            <span class="scroll-arrow right">▶</span>
+          </div>
+          <div class="corner-spacer"></div>
+        </div>
+
+        <div class="canvas-and-vscroll">
+          <!-- Main Map Canvas Container -->
+          <div class="canvas-viewport" id="canvas-viewport" data-drop-hint=".vrmap 파일을 놓아 불러오기">
+            <canvas id="map-canvas"></canvas>
+
+            <!-- Floating Drawing Status / Polyline Finish Prompt -->
+            <div class="draw-hud hidden" id="draw-hud">
+              <span id="draw-hud-text">클릭하여 경로 추가 · 더블클릭/Enter 완료 · Esc 취소</span>
+              <div class="hud-mode-group" id="hud-mode-group">
+                <button id="btn-hud-curve" class="hud-mode-btn active" data-i18n="hudCurve" title="부드러운 곡선으로 그리기">곡선</button>
+                <button id="btn-hud-straight" class="hud-mode-btn" data-i18n="hudStraight" title="꺾이는 직선으로 그리기">직선</button>
+              </div>
+              <div class="hud-mode-group hidden" id="hud-status-group">
+                <button id="btn-hud-opened" class="hud-mode-btn active" data-i18n="hudOpened">개통</button>
+                <button id="btn-hud-unopened" class="hud-mode-btn" data-i18n="hudUnopened">미개통</button>
+              </div>
+              <button id="btn-finish-draw" class="hud-btn" data-i18n="hudFinish">완료</button>
+              <button id="btn-cancel-draw" class="hud-btn cancel" data-i18n="hudCancel">취소</button>
+            </div>
+
+            <!-- Top-Left Canvas Controls (Zoom & Cursor Telemetry) -->
+            <div class="canvas-overlay-tl">
+              <div class="zoom-controls">
+                <button id="btn-zoom-out" title="축소 (-)">−</button>
+                <span id="zoom-label">100%</span>
+                <button id="btn-zoom-in" title="확대 (+)">+</button>
+                <button id="btn-zoom-fit" data-i18n="zoomFit" title="전체 지도 맞추기">맞춤</button>
+              </div>
+              <div class="cursor-telemetry" id="cursor-telemetry">
+                좌표 (0, 0) · 표고 5m
+              </div>
+            </div>
+
+            <!-- Bottom-Right Scale Bar (축척) -->
+            <div class="scale-bar-widget" id="scale-bar-widget" title="현재 화면 축척">
+              <div class="scale-ratio-row">
+                <span class="north-arrow" title="진북 (N)">▲ N</span>
+                <span class="scale-ratio" id="scale-ratio-text">1 : 25,000</span>
+              </div>
+              <div class="scale-graphic">
+                <div class="scale-segments" id="scale-segments">
+                  <span class="seg dark"></span>
+                  <span class="seg light"></span>
+                  <span class="seg dark"></span>
+                  <span class="seg light"></span>
+                </div>
+                <div class="scale-labels" id="scale-labels">
+                  <span>0</span>
+                  <span>1.5km</span>
+                  <span>3km</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Right Vertical Scrollbar (blue track + orange thumb) -->
+          <div class="scroll-track v-track" id="v-scroll-track" title="상하 이동 스크롤바">
+            <span class="scroll-arrow up">▲</span>
+            <div class="scroll-thumb v-thumb" id="v-scroll-thumb"></div>
+            <span class="scroll-arrow down">▼</span>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

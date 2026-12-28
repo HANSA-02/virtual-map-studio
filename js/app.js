@@ -1,0 +1,2013 @@
+import { CATEGORIES, SYMBOL_CATALOG, SYMBOL_MAP, SUBWAY_COLORS, UNOPENED_ELIGIBLE_TYPES, drawSymbolThumbnail } from './catalog.js';
+import { TerrainEngine } from './terrain.js';
+import { renderMapScene, computeScaleBarInfo, flattenCurvePoints, getBuildingRotateHandle } from './renderer.js';
+import { buildSampleMap } from './sampleMap.js';
+import { getLang, setLang, t, getSymbolText } from './i18n.js';
+
+class VirtualMapApp {
+  constructor() {
+    this.terrain = new TerrainEngine();
+    this.features = [];
+    this.nextId = 1;
+
+    this.layers = {
+      terrain: true,
+      contours: true,
+      zones: true,
+      buildings: true,
+      roads: true,
+      boundaries: true,
+      symbols: true,
+      grid: true
+    };
+
+    // Editor Tool State
+    this.activeCategory = 'all';
+    this.activeTool = 'road_national'; // 'select' | 'pan' | 'eraser' | 'terrain-up' | 'terrain-down' | <symbolId>
+    this.selectedId = null;
+    this.activeDraw = null;
+    this.hoverWorld = null;
+    this.hoverSnap = null;
+    this.hoverEndpointSnap = null;
+    this.brushCursor = null;
+
+    // Default properties for next created feature
+    this.draftProps = {};
+    this.brushRadius = 90;
+    this.brushStrength = 14;
+
+    // Viewport / Camera State
+    this.zoom = 0.65;
+    this.panX = 40;
+    this.panY = 30;
+
+    // Undo / Redo Stacks
+    this.undoStack = [];
+    this.redoStack = [];
+    this.maxHistory = 35;
+
+    // Interaction state
+    this.isPanning = false;
+    this.spaceHeld = false;
+    this.panStart = null;
+    this.isBrushing = false;
+    this.brushSnapshotTaken = false;
+    this.dragState = null; // dragging selected feature or vertex
+
+    this.dom = this._cacheDOM();
+    this._bindEvents();
+    this.applyLanguage(getLang());
+    this._selectSymbolTool('road_national');
+
+    // Initial fit after layout settles + keep canvas synced on viewport resize
+    this._didInitialFit = false;
+    const ro = new ResizeObserver(() => {
+      this._resizeCanvas();
+      if (!this._didInitialFit && this.viewW > 50 && this.viewH > 50) {
+        this._didInitialFit = true;
+        this.fitToViewport();
+      } else {
+        this._syncViewportUI();
+      }
+      this.render();
+    });
+    ro.observe(this.dom.viewport);
+
+    requestAnimationFrame(() => {
+      this._resizeCanvas();
+      if (!this._didInitialFit && this.viewW > 50 && this.viewH > 50) {
+        this._didInitialFit = true;
+        this.fitToViewport();
+      }
+      this.render();
+    });
+  }
+
+  _cacheDOM() {
+    return {
+      canvas: document.getElementById('map-canvas'),
+      viewport: document.getElementById('canvas-viewport'),
+      symbolGrid: document.getElementById('symbol-grid'),
+      categoryTabs: document.getElementById('category-tabs'),
+      descBody: document.getElementById('description-body'),
+      activeToolBadge: document.getElementById('active-tool-badge'),
+      terrainReadout: document.getElementById('terrain-readout'),
+      cursorTelemetry: document.getElementById('cursor-telemetry'),
+      zoomLabel: document.getElementById('zoom-label'),
+      drawHud: document.getElementById('draw-hud'),
+      drawHudText: document.getElementById('draw-hud-text'),
+      hudModeGroup: document.getElementById('hud-mode-group'),
+      btnHudCurve: document.getElementById('btn-hud-curve'),
+      btnHudStraight: document.getElementById('btn-hud-straight'),
+      hudStatusGroup: document.getElementById('hud-status-group'),
+      btnHudOpened: document.getElementById('btn-hud-opened'),
+      btnHudUnopened: document.getElementById('btn-hud-unopened'),
+      scaleRatioText: document.getElementById('scale-ratio-text'),
+      scaleSegments: document.getElementById('scale-segments'),
+      scaleLabels: document.getElementById('scale-labels'),
+      hTrack: document.getElementById('h-scroll-track'),
+      hThumb: document.getElementById('h-scroll-thumb'),
+      vTrack: document.getElementById('v-scroll-track'),
+      vThumb: document.getElementById('v-scroll-thumb'),
+      btnUndo: document.getElementById('btn-undo'),
+      btnRedo: document.getElementById('btn-redo'),
+      btnMapSize: document.getElementById('btn-map-size'),
+      mapSizePopover: document.getElementById('map-size-popover'),
+      inputWidthKm: document.getElementById('input-width-km'),
+      inputHeightKm: document.getElementById('input-height-km'),
+      selectLang: document.getElementById('select-lang')
+    };
+  }
+
+  _bindEvents() {
+    this.dom.selectLang.value = getLang();
+    this.dom.selectLang.addEventListener('change', (e) => {
+      this.applyLanguage(e.target.value);
+    });
+
+    // Top Toolbar
+    document.getElementById('btn-new-blank').addEventListener('click', () => {
+      this.pushHistory();
+      this.cancelActiveDraw();
+      this.selectedId = null;
+      this.features = [];
+      this.terrain.clearFlat(5);
+      this._updateTerrainReadout();
+      this._updateDescriptionPanel();
+      this.render();
+    });
+
+    document.getElementById('btn-load-sample').addEventListener('click', () => {
+      this.pushHistory();
+      this.cancelActiveDraw();
+      this.selectedId = null;
+      this.terrain.resizeDimensions(12, 9, false);
+      this.features = buildSampleMap(this.terrain);
+      document.getElementById('select-contour-interval').value = String(this.terrain.contourInterval);
+      this._updateTerrainReadout();
+      this._updateMapSizeUI();
+      this._updateDescriptionPanel();
+      this.fitToViewport();
+      this.render();
+    });
+
+    this.dom.btnUndo.addEventListener('click', () => this.undo());
+    this.dom.btnRedo.addEventListener('click', () => this.redo());
+
+    // Layer toggles
+    const layerIds = ['terrain', 'contours', 'zones', 'buildings', 'roads', 'boundaries', 'symbols', 'grid'];
+    for (const key of layerIds) {
+      document.getElementById(`layer-${key}`).addEventListener('change', (e) => {
+        this.layers[key] = e.target.checked;
+        this.render();
+      });
+    }
+
+    // Map Size (km) Popover
+    this.dom.btnMapSize.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.dom.inputWidthKm.value = String(this.terrain.widthKm);
+      this.dom.inputHeightKm.value = String(this.terrain.heightKm);
+      const willOpen = this.dom.mapSizePopover.classList.contains('hidden');
+      this.dom.mapSizePopover.classList.toggle('hidden');
+      if (willOpen) {
+        const rect = this.dom.btnMapSize.getBoundingClientRect();
+        if (rect.left < 260) {
+          this.dom.mapSizePopover.style.left = '0';
+          this.dom.mapSizePopover.style.right = 'auto';
+        } else {
+          this.dom.mapSizePopover.style.right = '0';
+          this.dom.mapSizePopover.style.left = 'auto';
+        }
+      }
+    });
+
+    document.getElementById('btn-close-size').addEventListener('click', () => {
+      this.dom.mapSizePopover.classList.add('hidden');
+    });
+
+    this.dom.mapSizePopover.querySelectorAll('.preset-chip').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.dom.inputWidthKm.value = btn.dataset.w;
+        this.dom.inputHeightKm.value = btn.dataset.h;
+      });
+    });
+
+    document.getElementById('btn-apply-size').addEventListener('click', () => {
+      const wKm = Math.max(0.5, Math.min(500, Number(this.dom.inputWidthKm.value) || 12));
+      const hKm = Math.max(0.5, Math.min(500, Number(this.dom.inputHeightKm.value) || 9));
+      const preserve = document.getElementById('chk-preserve-scale').checked;
+      this.applyMapSize(wKm, hKm, preserve);
+      this.dom.mapSizePopover.classList.add('hidden');
+    });
+
+    document.addEventListener('click', (e) => {
+      if (!this.dom.mapSizePopover.classList.contains('hidden')) {
+        if (!this.dom.mapSizePopover.contains(e.target) && e.target !== this.dom.btnMapSize) {
+          this.dom.mapSizePopover.classList.add('hidden');
+        }
+      }
+    });
+
+    // Save / Load .vrmap / Export PNG
+    document.getElementById('btn-save-vrmap').addEventListener('click', () => this.saveVrmapFile());
+    document.getElementById('btn-load-vrmap').addEventListener('click', () => {
+      document.getElementById('input-load-vrmap').click();
+    });
+    document.getElementById('input-load-vrmap').addEventListener('change', (e) => this.loadVrmapFromInput(e));
+    document.getElementById('btn-export-png').addEventListener('click', () => this.exportPNG());
+
+    // Drag & drop .vrmap file onto viewport
+    this.dom.viewport.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      this.dom.viewport.classList.add('drag-over');
+    });
+    this.dom.viewport.addEventListener('dragleave', () => {
+      this.dom.viewport.classList.remove('drag-over');
+    });
+    this.dom.viewport.addEventListener('drop', (e) => {
+      e.preventDefault();
+      this.dom.viewport.classList.remove('drag-over');
+      const file = e.dataTransfer?.files?.[0];
+      if (file) this.readVrmapFile(file);
+    });
+
+    // Quick mode buttons
+    document.getElementById('tool-select').addEventListener('click', () => this._selectModeTool('select'));
+    document.getElementById('tool-pan').addEventListener('click', () => this._selectModeTool('pan'));
+    document.getElementById('tool-eraser').addEventListener('click', () => this._selectModeTool('eraser'));
+
+    // Terrain Controls
+    document.getElementById('btn-sea-up').addEventListener('click', () => {
+      this.pushHistory();
+      this.terrain.seaLevel = Math.min(350, this.terrain.seaLevel + 10);
+      this.terrain.dirty = true;
+      this._updateTerrainReadout();
+      this.render();
+    });
+
+    document.getElementById('btn-sea-down').addEventListener('click', () => {
+      this.pushHistory();
+      this.terrain.seaLevel = Math.max(-150, this.terrain.seaLevel - 10);
+      this.terrain.dirty = true;
+      this._updateTerrainReadout();
+      this.render();
+    });
+
+    document.getElementById('btn-contour-up').addEventListener('click', () => this._selectModeTool('terrain-up'));
+    document.getElementById('btn-contour-down').addEventListener('click', () => this._selectModeTool('terrain-down'));
+
+    document.getElementById('btn-gen-terrain').addEventListener('click', () => {
+      this.pushHistory();
+      this.terrain.generateNaturalTerrain();
+      this._updateTerrainReadout();
+      this.render();
+    });
+
+    document.getElementById('btn-clear-terrain').addEventListener('click', () => {
+      this.pushHistory();
+      this.terrain.clearFlat(5);
+      this._updateTerrainReadout();
+      this.render();
+    });
+
+    document.getElementById('select-contour-interval').addEventListener('change', (e) => {
+      this.terrain.contourInterval = Number(e.target.value);
+      this.terrain.dirty = true;
+      this.render();
+    });
+
+    // Zoom Controls
+    document.getElementById('btn-zoom-in').addEventListener('click', () => this.zoomAtViewportCenter(1.25));
+    document.getElementById('btn-zoom-out').addEventListener('click', () => this.zoomAtViewportCenter(0.8));
+    document.getElementById('btn-zoom-fit').addEventListener('click', () => this.fitToViewport());
+
+    // HUD buttons
+    document.getElementById('btn-finish-draw').addEventListener('click', () => this.finishActiveDraw());
+    document.getElementById('btn-cancel-draw').addEventListener('click', () => this.cancelActiveDraw());
+    this.dom.btnHudCurve.addEventListener('click', () => this._setDrawSmoothMode(true));
+    this.dom.btnHudStraight.addEventListener('click', () => this._setDrawSmoothMode(false));
+    this.dom.btnHudOpened.addEventListener('click', () => this._setDrawUnopenedMode(false));
+    this.dom.btnHudUnopened.addEventListener('click', () => this._setDrawUnopenedMode(true));
+
+    // Canvas Mouse / Wheel / Keyboard Events
+    const canvas = this.dom.canvas;
+    canvas.addEventListener('mousedown', (e) => this._onCanvasMouseDown(e));
+    window.addEventListener('mousemove', (e) => this._onWindowMouseMove(e));
+    window.addEventListener('mouseup', (e) => this._onWindowMouseUp(e));
+    canvas.addEventListener('dblclick', (e) => this._onCanvasDblClick(e));
+    canvas.addEventListener('wheel', (e) => this._onCanvasWheel(e), { passive: false });
+    canvas.addEventListener('gesturestart', (e) => {
+      e.preventDefault();
+      this._gestureLastRot = e.rotation || 0;
+    });
+    canvas.addEventListener('gesturechange', (e) => {
+      e.preventDefault();
+      const sel = this.selectedId ? this.features.find((f) => f.id === this.selectedId) : null;
+      if (sel && (sel.kind === 'building' || sel.kind === 'label' || sel.type === 'sym_bridge' || sel.type === 'sym_dam')) {
+        const delta = (e.rotation || 0) - (this._gestureLastRot || 0);
+        this._gestureLastRot = e.rotation || 0;
+        if (!sel.props) sel.props = {};
+        sel.props.rotation = Math.round((((Number(sel.props.rotation) || 0) + delta + 180) % 360 + 360) % 360 - 180);
+        this._syncRotationInput(sel.props.rotation);
+        this.render();
+      }
+    });
+    canvas.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      if (!this.lastRightDragMoved && this.activeDraw) {
+        this.finishActiveDraw();
+      }
+      this.lastRightDragMoved = false;
+    });
+
+    window.addEventListener('keydown', (e) => this._onKeyDown(e));
+    window.addEventListener('keyup', (e) => this._onKeyUp(e));
+    window.addEventListener('resize', () => {
+      this._resizeCanvas();
+      this.render();
+    });
+
+    // Custom Blue/Orange Scrollbar Dragging
+    this._bindScrollbar(this.dom.hTrack, this.dom.hThumb, 'h');
+    this._bindScrollbar(this.dom.vTrack, this.dom.vThumb, 'v');
+
+    this._resizeCanvas();
+  }
+
+  _resizeCanvas() {
+    const rect = this.dom.viewport.getBoundingClientRect();
+    const dpr = window.devicePixelRatio || 1;
+    this.dom.canvas.width = Math.max(1, Math.floor(rect.width * dpr));
+    this.dom.canvas.height = Math.max(1, Math.floor(rect.height * dpr));
+    this.viewW = rect.width;
+    this.viewH = rect.height;
+    this.dpr = dpr;
+  }
+
+  applyLanguage(lang) {
+    setLang(lang);
+    document.title = t('pageTitle');
+    this.dom.selectLang.value = getLang();
+    document.querySelectorAll('[data-i18n]').forEach((el) => {
+      const key = el.getAttribute('data-i18n');
+      if (key) el.textContent = t(key);
+    });
+    this.dom.viewport.setAttribute('data-drop-hint', t('dropHint'));
+    this._updateMapSizeUI();
+    this._updateTerrainReadout();
+    this._renderCategoryTabs();
+    this._renderSymbolGrid();
+    this._updateDescriptionPanel();
+    this._updateTelemetry(this.hoverWorld || { x: 0, y: 0 });
+    this.render();
+  }
+
+  _renderCategoryTabs() {
+    this.dom.categoryTabs.innerHTML = '';
+    for (const cat of CATEGORIES) {
+      const btn = document.createElement('button');
+      btn.className = `cat-tab ${cat.id === this.activeCategory ? 'active' : ''}`;
+      btn.textContent = t(`cat_${cat.id}`);
+      btn.addEventListener('click', () => {
+        this.activeCategory = cat.id;
+        this._renderCategoryTabs();
+        this._renderSymbolGrid();
+      });
+      this.dom.categoryTabs.appendChild(btn);
+    }
+  }
+
+  _renderSymbolGrid() {
+    const grid = this.dom.symbolGrid;
+    grid.innerHTML = '';
+    const items =
+      this.activeCategory === 'all'
+        ? SYMBOL_CATALOG
+        : SYMBOL_CATALOG.filter((s) => s.category === this.activeCategory);
+
+    for (const sym of items) {
+      const symText = getSymbolText(sym);
+      const tile = document.createElement('button');
+      tile.className = `symbol-tile ${this.activeTool === sym.id ? 'active' : ''}`;
+      tile.title = `${symText.name} (${symText.origin})`;
+
+      const c = document.createElement('canvas');
+      c.width = 68;
+      c.height = 60;
+      const ctx = c.getContext('2d');
+      ctx.scale(2, 2);
+      drawSymbolThumbnail(ctx, sym.id, 34, 30);
+
+      const lbl = document.createElement('span');
+      lbl.className = 'symbol-tile-label';
+      lbl.textContent = symText.shortName;
+
+      tile.appendChild(c);
+      tile.appendChild(lbl);
+      tile.addEventListener('click', () => this._selectSymbolTool(sym.id));
+      grid.appendChild(tile);
+    }
+  }
+
+  _selectSymbolTool(symbolId) {
+    this.cancelActiveDraw();
+    this.activeTool = symbolId;
+    const sym = SYMBOL_MAP[symbolId];
+    this.draftProps = sym ? { ...(sym.defaultProps || {}) } : {};
+    this._syncToolHighlights();
+    this._updateDescriptionPanel();
+    this.render();
+  }
+
+  _selectModeTool(mode) {
+    this.cancelActiveDraw();
+    this.activeTool = mode;
+    this._syncToolHighlights();
+    this._updateDescriptionPanel();
+    this.render();
+  }
+
+  _syncToolHighlights() {
+    document.getElementById('tool-select').classList.toggle('active', this.activeTool === 'select');
+    document.getElementById('tool-pan').classList.toggle('active', this.activeTool === 'pan');
+    document.getElementById('tool-eraser').classList.toggle('active', this.activeTool === 'eraser');
+    document.getElementById('btn-contour-up').classList.toggle('active', this.activeTool === 'terrain-up');
+    document.getElementById('btn-contour-down').classList.toggle('active', this.activeTool === 'terrain-down');
+
+    // Update symbol grid active class
+    const tiles = this.dom.symbolGrid.querySelectorAll('.symbol-tile');
+    const items =
+      this.activeCategory === 'all'
+        ? SYMBOL_CATALOG
+        : SYMBOL_CATALOG.filter((s) => s.category === this.activeCategory);
+    tiles.forEach((tile, i) => {
+      if (items[i]) tile.classList.toggle('active', items[i].id === this.activeTool);
+    });
+
+    // Cursor style
+    if (this.activeTool === 'pan' || this.spaceHeld) {
+      this.dom.canvas.style.cursor = 'grab';
+    } else if (this.activeTool === 'select') {
+      this.dom.canvas.style.cursor = 'default';
+    } else {
+      this.dom.canvas.style.cursor = 'crosshair';
+    }
+  }
+
+  _updateTerrainReadout() {
+    this.dom.terrainReadout.textContent = t('seaLevelReadout', { val: this.terrain.seaLevel });
+  }
+
+  _updateDescriptionPanel() {
+    const body = this.dom.descBody;
+    body.innerHTML = '';
+
+    const selectedFeature = this.selectedId ? this.features.find((f) => f.id === this.selectedId) : null;
+
+    // 1. If a map feature is currently selected, show its property editor!
+    if (selectedFeature) {
+      const sym = SYMBOL_MAP[selectedFeature.type];
+      const symText = sym ? getSymbolText(sym) : { name: selectedFeature.type };
+      this.dom.activeToolBadge.textContent = t('badgeEdit');
+
+      const card = document.createElement('div');
+      card.className = 'desc-card';
+      card.innerHTML = `
+        <div class="desc-title-row">
+          <canvas class="desc-preview-canvas" width="76" height="64"></canvas>
+          <div>
+            <div class="desc-name">${symText.name}</div>
+            <div class="desc-cat">${t('editingSelected')}</div>
+          </div>
+        </div>
+      `;
+      const prev = card.querySelector('canvas');
+      const pctx = prev.getContext('2d');
+      pctx.scale(2, 2);
+      drawSymbolThumbnail(pctx, selectedFeature.type, 38, 32);
+
+      const form = this._buildPropertyForm(selectedFeature.type, selectedFeature.props || {}, (key, val) => {
+        if (!selectedFeature.props) selectedFeature.props = {};
+        selectedFeature.props[key] = val;
+        this.render();
+      });
+
+      const actions = document.createElement('div');
+      actions.className = 'prop-actions';
+
+      if (selectedFeature.kind === 'line' && selectedFeature.points?.length >= 2) {
+        const contEndBtn = document.createElement('button');
+        contEndBtn.className = 'prop-btn';
+        contEndBtn.textContent = t('contFromEnd');
+        contEndBtn.addEventListener('click', () => this.continueLineFeature(selectedFeature, false));
+
+        const contStartBtn = document.createElement('button');
+        contStartBtn.className = 'prop-btn';
+        contStartBtn.textContent = t('contFromStart');
+        contStartBtn.addEventListener('click', () => this.continueLineFeature(selectedFeature, true));
+
+        const contRow = document.createElement('div');
+        contRow.className = 'prop-actions';
+        contRow.appendChild(contStartBtn);
+        contRow.appendChild(contEndBtn);
+        card.appendChild(form);
+        card.appendChild(contRow);
+      } else {
+        card.appendChild(form);
+      }
+
+      if (selectedFeature.kind === 'building') {
+        const tip = document.createElement('p');
+        tip.className = 'desc-text';
+        tip.textContent = t('buildingRotTip');
+        card.appendChild(tip);
+      }
+
+      const delBtn = document.createElement('button');
+      delBtn.className = 'prop-btn danger';
+      delBtn.textContent = t('deleteSelected');
+      delBtn.addEventListener('click', () => this.deleteSelected());
+      actions.appendChild(delBtn);
+
+      card.appendChild(actions);
+      body.appendChild(card);
+      return;
+    }
+
+    // 2. Otherwise describe active tool
+    if (this.activeTool === 'select') {
+      this.dom.activeToolBadge.textContent = t('badgeSelect');
+      body.innerHTML = `
+        <div class="desc-card">
+          <div class="desc-name">${t('selectTitle')}</div>
+          <p class="desc-text">${t('selectDesc')}</p>
+        </div>
+      `;
+      return;
+    }
+
+    if (this.activeTool === 'pan') {
+      this.dom.activeToolBadge.textContent = t('badgePan');
+      body.innerHTML = `
+        <div class="desc-card">
+          <div class="desc-name">${t('panTitle')}</div>
+          <p class="desc-text">${t('panDesc')}</p>
+        </div>
+      `;
+      return;
+    }
+
+    if (this.activeTool === 'eraser') {
+      this.dom.activeToolBadge.textContent = t('badgeEraser');
+      const card = document.createElement('div');
+      card.className = 'desc-card';
+      card.innerHTML = `
+        <div class="desc-name">${t('eraserTitle')}</div>
+        <p class="desc-text">${t('eraserDesc')}</p>
+      `;
+      card.appendChild(this._buildBrushRadiusControl());
+      body.appendChild(card);
+      return;
+    }
+
+    if (this.activeTool === 'terrain-up' || this.activeTool === 'terrain-down') {
+      const isUp = this.activeTool === 'terrain-up';
+      this.dom.activeToolBadge.textContent = t(isUp ? 'badgeTerrainUp' : 'badgeTerrainDown');
+      const card = document.createElement('div');
+      card.className = 'desc-card';
+      card.innerHTML = `
+        <div class="desc-name">${t(isUp ? 'terrainUpTitle' : 'terrainDownTitle')}</div>
+        <p class="desc-text">${t(isUp ? 'terrainUpDesc' : 'terrainDownDesc')}</p>
+      `;
+      card.appendChild(this._buildBrushRadiusControl());
+      card.appendChild(this._buildBrushStrengthControl());
+
+      const globalRow = document.createElement('div');
+      globalRow.className = 'prop-actions';
+      const liftAll = document.createElement('button');
+      liftAll.className = 'prop-btn';
+      liftAll.textContent = t('liftAll');
+      liftAll.addEventListener('click', () => {
+        this.pushHistory();
+        for (let i = 0; i < this.terrain.heights.length; i++) this.terrain.heights[i] += 10;
+        this.terrain.dirty = true;
+        this.render();
+      });
+      const lowerAll = document.createElement('button');
+      lowerAll.className = 'prop-btn';
+      lowerAll.textContent = t('lowerAll');
+      lowerAll.addEventListener('click', () => {
+        this.pushHistory();
+        for (let i = 0; i < this.terrain.heights.length; i++) this.terrain.heights[i] -= 10;
+        this.terrain.dirty = true;
+        this.render();
+      });
+      globalRow.appendChild(liftAll);
+      globalRow.appendChild(lowerAll);
+      card.appendChild(globalRow);
+      body.appendChild(card);
+      return;
+    }
+
+    // Symbol Tool selected
+    const sym = SYMBOL_MAP[this.activeTool];
+    if (!sym) return;
+    const symText = getSymbolText(sym);
+    this.dom.activeToolBadge.textContent = symText.origin;
+
+    const modeKey =
+      sym.drawMode === 'point'
+        ? 'modePoint'
+        : sym.drawMode === 'line'
+        ? 'modeLine'
+        : sym.drawMode === 'polygon'
+        ? 'modePolygon'
+        : sym.drawMode === 'building'
+        ? 'modeBuilding'
+        : 'modeLabel';
+
+    const card = document.createElement('div');
+    card.className = 'desc-card';
+    card.innerHTML = `
+      <div class="desc-title-row">
+        <canvas class="desc-preview-canvas" width="76" height="64"></canvas>
+        <div>
+          <div class="desc-name">${symText.name}</div>
+          <div class="desc-cat">${symText.origin} · ${t(modeKey)}</div>
+        </div>
+      </div>
+      <p class="desc-text">${symText.description}</p>
+    `;
+    const prev = card.querySelector('canvas');
+    const pctx = prev.getContext('2d');
+    pctx.scale(2, 2);
+    drawSymbolThumbnail(pctx, sym.id, 38, 32);
+
+    const form = this._buildPropertyForm(sym.id, this.draftProps, (key, val) => {
+      this.draftProps[key] = val;
+    });
+    card.appendChild(form);
+    body.appendChild(card);
+  }
+
+  _buildBrushRadiusControl() {
+    const row = document.createElement('div');
+    row.className = 'prop-row';
+    row.innerHTML = `<label>${t('brushRadius', { val: this.brushRadius })}</label>`;
+    const input = document.createElement('input');
+    input.type = 'range';
+    input.min = '30';
+    input.max = '240';
+    input.value = String(this.brushRadius);
+    input.addEventListener('input', (e) => {
+      this.brushRadius = Number(e.target.value);
+      row.querySelector('label').textContent = t('brushRadius', { val: this.brushRadius });
+      this.render();
+    });
+    row.appendChild(input);
+    return row;
+  }
+
+  _buildBrushStrengthControl() {
+    const row = document.createElement('div');
+    row.className = 'prop-row';
+    row.innerHTML = `<label>${t('brushStrength', { val: this.brushStrength })}</label>`;
+    const input = document.createElement('input');
+    input.type = 'range';
+    input.min = '4';
+    input.max = '40';
+    input.value = String(this.brushStrength);
+    input.addEventListener('input', (e) => {
+      this.brushStrength = Number(e.target.value);
+      row.querySelector('label').textContent = t('brushStrength', { val: this.brushStrength });
+    });
+    row.appendChild(input);
+    return row;
+  }
+
+  _buildPropertyForm(typeId, props, onChange) {
+    const sym = SYMBOL_MAP[typeId];
+    const form = document.createElement('div');
+    form.className = 'prop-form';
+
+    const addTextRow = (label, key, placeholder = '') => {
+      const row = document.createElement('div');
+      row.className = 'prop-row';
+      row.innerHTML = `<label>${label}</label>`;
+      const inp = document.createElement('input');
+      inp.type = 'text';
+      inp.value = props[key] ?? '';
+      inp.placeholder = placeholder;
+      inp.addEventListener('input', (e) => onChange(key, e.target.value));
+      row.appendChild(inp);
+      form.appendChild(row);
+    };
+
+    const addNumberRow = (label, key, min, max, step = 1) => {
+      const row = document.createElement('div');
+      row.className = 'prop-row';
+      row.innerHTML = `<label>${label}</label>`;
+      const inp = document.createElement('input');
+      inp.type = 'number';
+      inp.dataset.propKey = key;
+      inp.min = String(min);
+      inp.max = String(max);
+      inp.step = String(step);
+      inp.value = props[key] ?? 0;
+      inp.addEventListener('input', (e) => onChange(key, Number(e.target.value)));
+      row.appendChild(inp);
+      form.appendChild(row);
+    };
+
+    // Label / Route / Style fields depending on type
+    if (!typeId.startsWith('bound_')) {
+      addTextRow(typeId === 'sym_triangulation' || typeId === 'sym_spot_elev' ? t('propElevValue') : t('propLabel'), 'label', t('propLabelPlaceholder'));
+    }
+
+    if (typeId === 'road_expressway' || typeId === 'road_national' || typeId === 'road_local') {
+      addTextRow(t('propRouteNo'), 'routeNo', t('propRoutePlaceholder'));
+    }
+
+    if (typeId === 'label') {
+      const row = document.createElement('div');
+      row.className = 'prop-row';
+      row.innerHTML = `<label>${t('propLabelStyle')}</label>`;
+      const sel = document.createElement('select');
+      [
+        ['area', t('styleArea')],
+        ['mountain', t('styleMountain')],
+        ['water', t('styleWater')],
+        ['facility', t('styleFacility')]
+      ].forEach(([val, txt]) => {
+        const opt = document.createElement('option');
+        opt.value = val;
+        opt.textContent = txt;
+        if ((props.labelStyle || 'area') === val) opt.selected = true;
+        sel.appendChild(opt);
+      });
+      sel.addEventListener('change', (e) => onChange('labelStyle', e.target.value));
+      row.appendChild(sel);
+      form.appendChild(row);
+
+      addNumberRow(t('propFontSize'), 'fontSize', 9, 36, 1);
+      addNumberRow(t('propRotation'), 'rotation', -180, 180, 5);
+    }
+
+    if (typeId === 'rail_subway' || typeId === 'sym_station') {
+      const colGroup = document.createElement('div');
+      colGroup.className = 'color-control-group';
+
+      const row = document.createElement('div');
+      row.className = 'prop-row';
+      row.innerHTML = `<label>${t('propLineColor')}</label>`;
+      const wrap = document.createElement('div');
+      wrap.className = 'color-picker-inline';
+
+      const picker = document.createElement('input');
+      picker.type = 'color';
+      picker.value = props.color || '#9333EA';
+      const hexLabel = document.createElement('span');
+      hexLabel.className = 'color-hex-code';
+      hexLabel.textContent = picker.value;
+
+      const swatchRow = document.createElement('div');
+      swatchRow.className = 'color-swatch-row';
+
+      const syncSwatches = (val) => {
+        hexLabel.textContent = val;
+        picker.value = val;
+        swatchRow.querySelectorAll('.color-swatch').forEach((btn) => {
+          btn.classList.toggle('active', btn.dataset.color.toUpperCase() === val.toUpperCase());
+        });
+      };
+
+      picker.addEventListener('input', (e) => {
+        syncSwatches(e.target.value);
+        onChange('color', e.target.value);
+      });
+
+      for (const preset of SUBWAY_COLORS) {
+        const sw = document.createElement('button');
+        sw.type = 'button';
+        sw.className = 'color-swatch';
+        sw.style.background = preset.color;
+        sw.dataset.color = preset.color;
+        sw.title = `${preset.name} (${preset.color})`;
+        if ((props.color || '#9333EA').toUpperCase() === preset.color.toUpperCase()) {
+          sw.classList.add('active');
+        }
+        sw.addEventListener('click', () => {
+          syncSwatches(preset.color);
+          onChange('color', preset.color);
+        });
+        swatchRow.appendChild(sw);
+      }
+
+      wrap.appendChild(picker);
+      wrap.appendChild(hexLabel);
+      row.appendChild(wrap);
+      colGroup.appendChild(row);
+      colGroup.appendChild(swatchRow);
+      form.appendChild(colGroup);
+    }
+
+    if (typeId === 'sym_station') {
+      const row = document.createElement('div');
+      row.className = 'prop-row';
+      row.innerHTML = `<label>${t('propStationStyle')}</label>`;
+      const sel = document.createElement('select');
+      [
+        ['circle', t('stationCircle')],
+        ['transfer', t('stationTransfer')],
+        ['rect', t('stationRect')]
+      ].forEach(([val, txt]) => {
+        const opt = document.createElement('option');
+        opt.value = val;
+        opt.textContent = txt;
+        if ((props.stationStyle || 'circle') === val) opt.selected = true;
+        sel.appendChild(opt);
+      });
+      sel.addEventListener('change', (e) => onChange('stationStyle', e.target.value));
+      row.appendChild(sel);
+      form.appendChild(row);
+      addNumberRow(t('propRotation'), 'rotation', -180, 180, 5);
+    }
+
+    if (sym?.drawMode === 'building' || typeId === 'sym_bridge' || typeId === 'sym_dam') {
+      addNumberRow(t('propRotation'), 'rotation', -180, 180, 5);
+    }
+
+    if (typeId === 'river') {
+      addNumberRow(t('propRiverWidth'), 'width', 1, 14, 1);
+    }
+
+    if (typeId === 'manual_contour') {
+      addNumberRow(t('propContourElev'), 'elevation', -100, 3000, 10);
+    }
+
+    if (sym?.drawMode === 'line') {
+      const addSegmentedToggle = (labelText, leftLabel, rightLabel, isLeftActive, onPick) => {
+        const row = document.createElement('div');
+        row.className = 'prop-row';
+        row.innerHTML = `<label>${labelText}</label>`;
+        const seg = document.createElement('div');
+        seg.className = 'segmented-toggle';
+
+        const btnLeft = document.createElement('button');
+        btnLeft.type = 'button';
+        btnLeft.className = `seg-btn ${isLeftActive ? 'active' : ''}`;
+        btnLeft.textContent = leftLabel;
+
+        const btnRight = document.createElement('button');
+        btnRight.type = 'button';
+        btnRight.className = `seg-btn ${!isLeftActive ? 'active' : ''}`;
+        btnRight.textContent = rightLabel;
+
+        const update = (pickLeft) => {
+          btnLeft.classList.toggle('active', pickLeft);
+          btnRight.classList.toggle('active', !pickLeft);
+          onPick(pickLeft);
+        };
+
+        btnLeft.addEventListener('click', () => update(true));
+        btnRight.addEventListener('click', () => update(false));
+        seg.appendChild(btnLeft);
+        seg.appendChild(btnRight);
+        row.appendChild(seg);
+        form.appendChild(row);
+      };
+
+      addSegmentedToggle(
+        t('propDrawMode'),
+        t('curveMode'),
+        t('straightMode'),
+        props.smooth !== false,
+        (pickCurve) => onChange('smooth', pickCurve)
+      );
+
+      if (UNOPENED_ELIGIBLE_TYPES.has(typeId)) {
+        addSegmentedToggle(
+          t('propOpenStatus'),
+          t('statusOpened'),
+          t('statusUnopened'),
+          !props.unopened,
+          (pickOpened) => onChange('unopened', !pickOpened)
+        );
+      }
+    }
+
+    return form;
+  }
+
+  // === COORDINATE HELPERS ===
+  screenToWorld(sx, sy) {
+    return {
+      x: (sx - this.panX) / this.zoom,
+      y: (sy - this.panY) / this.zoom
+    };
+  }
+
+  _eventCanvasCoords(e) {
+    const rect = this.dom.canvas.getBoundingClientRect();
+    return {
+      sx: e.clientX - rect.left,
+      sy: e.clientY - rect.top
+    };
+  }
+
+  // === CAMERA & SCROLLBARS ===
+  fitToViewport() {
+    const pad = 28;
+    const worldW = this.terrain.worldW;
+    const worldH = this.terrain.worldH;
+    const zx = (this.viewW - pad * 2) / worldW;
+    const zy = (this.viewH - pad * 2) / worldH;
+    this.zoom = Math.max(0.2, Math.min(2.5, Math.min(zx, zy)));
+    this.panX = (this.viewW - worldW * this.zoom) / 2;
+    this.panY = (this.viewH - worldH * this.zoom) / 2;
+    this._syncViewportUI();
+  }
+
+  zoomAtViewportCenter(factor) {
+    this.zoomAtPoint(this.viewW / 2, this.viewH / 2, factor);
+  }
+
+  zoomAtPoint(sx, sy, factor) {
+    const oldZoom = this.zoom;
+    const newZoom = Math.max(0.2, Math.min(4.0, oldZoom * factor));
+    if (newZoom === oldZoom) return;
+    const wx = (sx - this.panX) / oldZoom;
+    const wy = (sy - this.panY) / oldZoom;
+    this.zoom = newZoom;
+    this.panX = sx - wx * newZoom;
+    this.panY = sy - wy * newZoom;
+    this._syncViewportUI();
+    this.render();
+  }
+
+  _syncViewportUI() {
+    this.dom.zoomLabel.textContent = `${Math.round(this.zoom * 100)}%`;
+    this._updateScaleBar();
+    this._updateScrollbars();
+  }
+
+  _updateMapSizeUI() {
+    const w = this.terrain.widthKm;
+    const h = this.terrain.heightKm;
+    this.dom.btnMapSize.textContent = t('mapSizeBtn', { w, h });
+  }
+
+  _updateScaleBar() {
+    const info = computeScaleBarInfo(this.terrain.pxPerKm, this.zoom);
+    this.dom.scaleRatioText.textContent = info.ratioText;
+    this.dom.scaleSegments.style.width = `${info.barPx}px`;
+    this.dom.scaleLabels.innerHTML = `<span>0</span><span>${info.halfLabel}</span><span>${info.fullLabel}</span>`;
+  }
+
+  _getScrollBounds() {
+    const margin = 120;
+    const worldW = this.terrain.worldW;
+    const worldH = this.terrain.worldH;
+    const minPanX = this.viewW - worldW * this.zoom - margin;
+    const maxPanX = margin;
+    const minPanY = this.viewH - worldH * this.zoom - margin;
+    const maxPanY = margin;
+    return {
+      minPanX: Math.min(minPanX, maxPanX - 10),
+      maxPanX: Math.max(maxPanX, minPanX + 10),
+      minPanY: Math.min(minPanY, maxPanY - 10),
+      maxPanY: Math.max(maxPanY, minPanY + 10)
+    };
+  }
+
+  _updateScrollbars() {
+    const bounds = this._getScrollBounds();
+    const hTrackW = Math.max(60, this.dom.hTrack.clientWidth - 36);
+    const vTrackH = Math.max(60, this.dom.vTrack.clientHeight - 36);
+
+    const totalW = Math.max(this.viewW, this.terrain.worldW * this.zoom + 240);
+    const totalH = Math.max(this.viewH, this.terrain.worldH * this.zoom + 240);
+
+    const hThumbW = Math.max(36, Math.min(hTrackW, (this.viewW / totalW) * hTrackW));
+    const vThumbH = Math.max(36, Math.min(vTrackH, (this.viewH / totalH) * vTrackH));
+
+    const rx = Math.max(0, Math.min(1, (bounds.maxPanX - this.panX) / Math.max(1, bounds.maxPanX - bounds.minPanX)));
+    const ry = Math.max(0, Math.min(1, (bounds.maxPanY - this.panY) / Math.max(1, bounds.maxPanY - bounds.minPanY)));
+
+    this.dom.hThumb.style.width = `${hThumbW}px`;
+    this.dom.hThumb.style.left = `${18 + rx * (hTrackW - hThumbW)}px`;
+
+    this.dom.vThumb.style.height = `${vThumbH}px`;
+    this.dom.vThumb.style.top = `${18 + ry * (vTrackH - vThumbH)}px`;
+  }
+
+  _bindScrollbar(track, thumb, axis) {
+    let dragging = false;
+    let startPos = 0;
+    let startThumbPos = 0;
+
+    thumb.addEventListener('mousedown', (e) => {
+      e.stopPropagation();
+      dragging = true;
+      startPos = axis === 'h' ? e.clientX : e.clientY;
+      startThumbPos = parseFloat(axis === 'h' ? thumb.style.left || '18' : thumb.style.top || '18');
+    });
+
+    window.addEventListener('mousemove', (e) => {
+      if (!dragging) return;
+      const bounds = this._getScrollBounds();
+      if (axis === 'h') {
+        const trackW = Math.max(60, track.clientWidth - 36);
+        const thumbW = thumb.offsetWidth;
+        const maxOffset = Math.max(1, trackW - thumbW);
+        const nextLeft = Math.max(18, Math.min(18 + maxOffset, startThumbPos + (e.clientX - startPos)));
+        const ratio = (nextLeft - 18) / maxOffset;
+        this.panX = bounds.maxPanX - ratio * (bounds.maxPanX - bounds.minPanX);
+      } else {
+        const trackH = Math.max(60, track.clientHeight - 36);
+        const thumbH = thumb.offsetHeight;
+        const maxOffset = Math.max(1, trackH - thumbH);
+        const nextTop = Math.max(18, Math.min(18 + maxOffset, startThumbPos + (e.clientY - startPos)));
+        const ratio = (nextTop - 18) / maxOffset;
+        this.panY = bounds.maxPanY - ratio * (bounds.maxPanY - bounds.minPanY);
+      }
+      this._updateScrollbars();
+      this.render();
+    });
+
+    window.addEventListener('mouseup', () => {
+      dragging = false;
+    });
+
+    track.addEventListener('mousedown', (e) => {
+      if (e.target === thumb) return;
+      const rect = track.getBoundingClientRect();
+      const bounds = this._getScrollBounds();
+      if (axis === 'h') {
+        const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left - 18) / Math.max(1, rect.width - 36)));
+        this.panX = bounds.maxPanX - ratio * (bounds.maxPanX - bounds.minPanX);
+      } else {
+        const ratio = Math.max(0, Math.min(1, (e.clientY - rect.top - 18) / Math.max(1, rect.height - 36)));
+        this.panY = bounds.maxPanY - ratio * (bounds.maxPanY - bounds.minPanY);
+      }
+      this._updateScrollbars();
+      this.render();
+    });
+  }
+
+  // === HISTORY (UNDO / REDO) ===
+  _captureSnapshot() {
+    return {
+      features: JSON.parse(JSON.stringify(this.features)),
+      terrainState: this.terrain.cloneState()
+    };
+  }
+
+  _applySnapshot(snap) {
+    this.features = JSON.parse(JSON.stringify(snap.features));
+    this.terrain.restoreState(snap.terrainState);
+    this.selectedId = null;
+    this.cancelActiveDraw();
+    this._updateTerrainReadout();
+    this._updateMapSizeUI();
+    this._syncViewportUI();
+    this._updateDescriptionPanel();
+    this.render();
+  }
+
+  pushHistory() {
+    this.undoStack.push(this._captureSnapshot());
+    if (this.undoStack.length > this.maxHistory) this.undoStack.shift();
+    this.redoStack = [];
+    this._updateHistoryButtons();
+  }
+
+  undo() {
+    if (this.undoStack.length === 0) return;
+    this.redoStack.push(this._captureSnapshot());
+    const prev = this.undoStack.pop();
+    this._applySnapshot(prev);
+    this._updateHistoryButtons();
+  }
+
+  redo() {
+    if (this.redoStack.length === 0) return;
+    this.undoStack.push(this._captureSnapshot());
+    const next = this.redoStack.pop();
+    this._applySnapshot(next);
+    this._updateHistoryButtons();
+  }
+
+  _updateHistoryButtons() {
+    this.dom.btnUndo.disabled = this.undoStack.length === 0;
+    this.dom.btnRedo.disabled = this.redoStack.length === 0;
+  }
+
+  // === CANVAS INTERACTION ===
+  _onCanvasMouseDown(e) {
+    const { sx, sy } = this._eventCanvasCoords(e);
+    const wpt = this.screenToWorld(sx, sy);
+
+    // Middle button, Right button (Mac two-finger click-drag), Spacebar, or Pan tool -> Pan
+    if (e.button === 1 || e.button === 2 || this.spaceHeld || this.activeTool === 'pan') {
+      this.isPanning = true;
+      this.lastRightDragMoved = false;
+      this.panStart = {
+        x: e.clientX,
+        y: e.clientY,
+        panX: this.panX,
+        panY: this.panY,
+        button: e.button,
+        moved: false
+      };
+      this.dom.canvas.style.cursor = 'grabbing';
+      return;
+    }
+
+    if (e.button !== 0) return;
+
+    // Allow grabbing the visible rotation handle of a selected building directly (even right after drawing it)
+    if ((this.activeTool === 'select' || this.activeTool === 'building') && this.selectedId) {
+      const sel = this.features.find((f) => f.id === this.selectedId);
+      if (sel && sel.kind === 'building') {
+        const handle = getBuildingRotateHandle(sel, this.zoom);
+        if (Math.hypot(handle.x - wpt.x, handle.y - wpt.y) <= 11 / this.zoom) {
+          this.pushHistory();
+          this.dragState = { type: 'rotate', feature: sel };
+          return;
+        }
+      }
+    }
+
+    // Terrain Sculpt Brush
+    if (this.activeTool === 'terrain-up' || this.activeTool === 'terrain-down') {
+      this.pushHistory();
+      this.isBrushing = true;
+      const sign = this.activeTool === 'terrain-up' ? 1 : -1;
+      this.terrain.applyBrush(wpt.x, wpt.y, this.brushRadius, sign * this.brushStrength);
+      this._updateTelemetry(wpt);
+      this.render();
+      return;
+    }
+
+    // Eraser Brush
+    if (this.activeTool === 'eraser') {
+      this.pushHistory();
+      this.isBrushing = true;
+      this._eraseAt(wpt.x, wpt.y);
+      this.render();
+      return;
+    }
+
+    // Select & Move / Rotate Tool
+    if (this.activeTool === 'select') {
+      if (this.selectedId) {
+        const sel = this.features.find((f) => f.id === this.selectedId);
+        // Check building rotation handle first
+        if (sel && sel.kind === 'building') {
+          const handle = getBuildingRotateHandle(sel, this.zoom);
+          if (Math.hypot(handle.x - wpt.x, handle.y - wpt.y) <= 11 / this.zoom) {
+            this.pushHistory();
+            this.dragState = { type: 'rotate', feature: sel };
+            return;
+          }
+        }
+        // Check vertex handle of currently selected line/polygon
+        if (sel && sel.points) {
+          const hitR = 9 / this.zoom;
+          for (let i = 0; i < sel.points.length; i++) {
+            if (Math.hypot(sel.points[i].x - wpt.x, sel.points[i].y - wpt.y) <= hitR) {
+              this.pushHistory();
+              this.dragState = { type: 'vertex', feature: sel, index: i };
+              return;
+            }
+          }
+        }
+      }
+
+      const hit = this._hitTestFeature(wpt.x, wpt.y);
+      this.selectedId = hit ? hit.id : null;
+      this._updateDescriptionPanel();
+      if (hit) {
+        this.pushHistory();
+        this.dragState = {
+          type: 'move',
+          feature: hit,
+          lastX: wpt.x,
+          lastY: wpt.y
+        };
+      }
+      this.render();
+      return;
+    }
+
+    // Drawing Symbol Tools
+    const sym = SYMBOL_MAP[this.activeTool];
+    if (!sym) return;
+
+    if (sym.drawMode === 'point' || sym.drawMode === 'label') {
+      this.pushHistory();
+      let placeX = Math.round(wpt.x);
+      let placeY = Math.round(wpt.y);
+      const nextProps = { ...this.draftProps };
+
+      if (sym.id === 'sym_station') {
+        const snap = this._findRailSnap(wpt);
+        if (snap) {
+          placeX = Math.round(snap.x);
+          placeY = Math.round(snap.y);
+          if (snap.color) nextProps.color = snap.color;
+          if (nextProps.stationStyle === 'rect') {
+            nextProps.rotation = Math.round((snap.angle * 180) / Math.PI);
+          }
+        }
+      }
+
+      const feat = {
+        id: `f_${Date.now()}_${this.nextId++}`,
+        kind: sym.drawMode === 'label' ? 'label' : 'point',
+        type: sym.id,
+        x: placeX,
+        y: placeY,
+        props: nextProps
+      };
+      this.features.push(feat);
+      this.selectedId = feat.id;
+      this._updateDescriptionPanel();
+      this.render();
+      return;
+    }
+
+    if (sym.drawMode === 'building') {
+      this.activeDraw = {
+        mode: 'building',
+        type: sym.id,
+        start: wpt
+      };
+      return;
+    }
+
+    if (sym.drawMode === 'line' || sym.drawMode === 'polygon') {
+      if (!this.activeDraw) {
+        // Check if clicking on an existing road/line endpoint to continue drawing seamlessly
+        if (sym.drawMode === 'line') {
+          const ep = this._findLineEndpointSnap(wpt, sym.id);
+          if (ep) {
+            this.continueLineFeature(ep.feature, ep.atStart);
+            return;
+          }
+        }
+        const smooth = sym.drawMode === 'line' ? this.draftProps.smooth !== false : false;
+        const unopened = sym.drawMode === 'line' && UNOPENED_ELIGIBLE_TYPES.has(sym.id) ? !!this.draftProps.unopened : false;
+        this.activeDraw = {
+          mode: sym.drawMode,
+          type: sym.id,
+          smooth,
+          unopened,
+          points: [wpt]
+        };
+        const symName = getSymbolText(sym).name;
+        this._showDrawHud(symName, sym.drawMode, smooth, sym.id, unopened);
+      } else {
+        const last = this.activeDraw.points[this.activeDraw.points.length - 1];
+        if (Math.hypot(last.x - wpt.x, last.y - wpt.y) > 4 / this.zoom) {
+          this.activeDraw.points.push(wpt);
+        }
+      }
+      this.render();
+    }
+  }
+
+  _onWindowMouseMove(e) {
+    const { sx, sy } = this._eventCanvasCoords(e);
+    const wpt = this.screenToWorld(sx, sy);
+    this.hoverWorld = wpt;
+    this.hoverSnap = this.activeTool === 'sym_station' ? this._findRailSnap(wpt) : null;
+    const hoverSym = SYMBOL_MAP[this.activeTool];
+    this.hoverEndpointSnap =
+      !this.activeDraw && hoverSym?.drawMode === 'line'
+        ? this._findLineEndpointSnap(wpt, hoverSym.id)
+        : null;
+    this.brushCursor = { x: wpt.x, y: wpt.y, radius: this.brushRadius };
+    this._updateTelemetry(wpt);
+
+    if (this.isPanning && this.panStart) {
+      const dx = e.clientX - this.panStart.x;
+      const dy = e.clientY - this.panStart.y;
+      if (Math.hypot(dx, dy) > 4) {
+        this.panStart.moved = true;
+      }
+      this.panX = this.panStart.panX + dx;
+      this.panY = this.panStart.panY + dy;
+      this._updateScrollbars();
+      this.render();
+      return;
+    }
+
+    if (this.isBrushing) {
+      if (this.activeTool === 'terrain-up' || this.activeTool === 'terrain-down') {
+        const sign = this.activeTool === 'terrain-up' ? 1 : -1;
+        this.terrain.applyBrush(wpt.x, wpt.y, this.brushRadius, sign * (this.brushStrength * 0.45));
+        this.render();
+      } else if (this.activeTool === 'eraser') {
+        this._eraseAt(wpt.x, wpt.y);
+        this.render();
+      }
+      return;
+    }
+
+    if (this.dragState) {
+      const f = this.dragState.feature;
+      if (this.dragState.type === 'rotate') {
+        let deg = Math.round((Math.atan2(wpt.y - f.y, wpt.x - f.x) * 180) / Math.PI + 90);
+        if (deg > 180) deg -= 360;
+        if (deg < -180) deg += 360;
+        if (e.shiftKey) deg = Math.round(deg / 15) * 15;
+        if (!f.props) f.props = {};
+        f.props.rotation = deg;
+        this._syncRotationInput(deg);
+      } else if (this.dragState.type === 'vertex') {
+        f.points[this.dragState.index] = { x: wpt.x, y: wpt.y };
+      } else if (this.dragState.type === 'move') {
+        const dx = wpt.x - this.dragState.lastX;
+        const dy = wpt.y - this.dragState.lastY;
+        this.dragState.lastX = wpt.x;
+        this.dragState.lastY = wpt.y;
+        if (f.points) {
+          f.points.forEach((p) => {
+            p.x += dx;
+            p.y += dy;
+          });
+        } else {
+          f.x += dx;
+          f.y += dy;
+        }
+      }
+      this.render();
+      return;
+    }
+
+    if (
+      this.activeDraw ||
+      this.activeTool === 'sym_station' ||
+      this.hoverEndpointSnap ||
+      (hoverSym?.drawMode === 'line' && !this.activeDraw) ||
+      this.activeTool === 'terrain-up' ||
+      this.activeTool === 'terrain-down' ||
+      this.activeTool === 'eraser'
+    ) {
+      this.render();
+    }
+  }
+
+  _onWindowMouseUp(e) {
+    if (this.isPanning) {
+      this.lastRightDragMoved = !!(this.panStart?.button === 2 && this.panStart.moved);
+      this.isPanning = false;
+      this.panStart = null;
+      this._syncToolHighlights();
+      return;
+    }
+
+    if (this.isBrushing) {
+      this.isBrushing = false;
+      return;
+    }
+
+    if (this.dragState) {
+      this.dragState = null;
+      return;
+    }
+
+    if (this.activeDraw && this.activeDraw.mode === 'building') {
+      const { sx, sy } = this._eventCanvasCoords(e);
+      const wpt = this.screenToWorld(sx, sy);
+      const start = this.activeDraw.start;
+      const dx = Math.abs(wpt.x - start.x);
+      const dy = Math.abs(wpt.y - start.y);
+      const w = dx < 6 ? 34 : Math.round(dx);
+      const h = dy < 6 ? 18 : Math.round(dy);
+      const cx = dx < 6 ? start.x : (start.x + wpt.x) / 2;
+      const cy = dy < 6 ? start.y : (start.y + wpt.y) / 2;
+
+      this.pushHistory();
+      const feat = {
+        id: `f_${Date.now()}_${this.nextId++}`,
+        kind: 'building',
+        type: 'building',
+        x: Math.round(cx),
+        y: Math.round(cy),
+        w,
+        h,
+        props: { ...this.draftProps }
+      };
+      this.features.push(feat);
+      this.activeDraw = null;
+      this.selectedId = feat.id;
+      this._updateDescriptionPanel();
+      this.render();
+    }
+  }
+
+  _onCanvasDblClick(e) {
+    if (this.activeDraw && (this.activeDraw.mode === 'line' || this.activeDraw.mode === 'polygon')) {
+      this.finishActiveDraw();
+    }
+  }
+
+  _onCanvasWheel(e) {
+    e.preventDefault();
+    const { sx, sy } = this._eventCanvasCoords(e);
+    if (e.altKey && this.selectedId) {
+      // Option(Alt) + two-finger swipe rotates selected building / rotatable symbol
+      const sel = this.features.find((f) => f.id === this.selectedId);
+      if (sel && (sel.kind === 'building' || sel.kind === 'label' || sel.type === 'sym_bridge' || sel.type === 'sym_dam')) {
+        if (!sel.props) sel.props = {};
+        const delta = Math.abs(e.deltaX) >= Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+        let next = Math.round((Number(sel.props.rotation) || 0) + delta * 0.4);
+        next = ((next + 180) % 360 + 360) % 360 - 180;
+        sel.props.rotation = next;
+        this._syncRotationInput(next);
+        this.render();
+        return;
+      }
+    }
+    if (e.ctrlKey || e.metaKey) {
+      // Trackpad pinch-to-zoom (ctrlKey) or Cmd/Ctrl + wheel zoom around cursor
+      const zoomScale = Math.exp(-e.deltaY * 0.01);
+      const clampedFactor = Math.max(0.75, Math.min(1.35, zoomScale));
+      this.zoomAtPoint(sx, sy, clampedFactor);
+    } else {
+      // Trackpad two-finger swipe / scroll pans the map in all directions
+      this.panX -= e.deltaX;
+      this.panY -= e.deltaY;
+      this._updateScrollbars();
+      this.render();
+    }
+  }
+
+  _onKeyDown(e) {
+    const tag = document.activeElement?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+
+    if (e.code === 'Space') {
+      this.spaceHeld = true;
+      this.dom.canvas.style.cursor = 'grab';
+      return;
+    }
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+      e.preventDefault();
+      if (e.shiftKey) this.redo();
+      else this.undo();
+      return;
+    }
+    if (e.key === 'Enter' && this.activeDraw) {
+      this.finishActiveDraw();
+    } else if (e.key === 'Escape' && this.activeDraw) {
+      this.cancelActiveDraw();
+      this.render();
+    } else if ((e.key === 'Delete' || e.key === 'Backspace') && this.selectedId) {
+      this.deleteSelected();
+    } else if (e.key.toLowerCase() === 'v') {
+      this._selectModeTool('select');
+    } else if (e.key.toLowerCase() === 'e') {
+      this._selectModeTool('eraser');
+    }
+  }
+
+  _onKeyUp(e) {
+    if (e.code === 'Space') {
+      this.spaceHeld = false;
+      this._syncToolHighlights();
+    }
+  }
+
+  _syncRotationInput(val) {
+    const inp = this.dom.descBody.querySelector('input[data-prop-key="rotation"]');
+    if (inp) inp.value = String(val);
+  }
+
+  _showDrawHud(name, mode, smooth, typeId = '', unopened = false) {
+    this.dom.drawHud.classList.remove('hidden');
+    if (mode === 'line') {
+      this.dom.hudModeGroup.classList.remove('hidden');
+      this.dom.btnHudCurve.classList.toggle('active', smooth);
+      this.dom.btnHudStraight.classList.toggle('active', !smooth);
+      if (UNOPENED_ELIGIBLE_TYPES.has(typeId)) {
+        this.dom.hudStatusGroup.classList.remove('hidden');
+        this.dom.btnHudOpened.classList.toggle('active', !unopened);
+        this.dom.btnHudUnopened.classList.toggle('active', unopened);
+      } else {
+        this.dom.hudStatusGroup.classList.add('hidden');
+      }
+      this.dom.drawHudText.textContent = t('hudLinePrompt', { name });
+    } else {
+      this.dom.hudModeGroup.classList.add('hidden');
+      this.dom.hudStatusGroup.classList.add('hidden');
+      this.dom.drawHudText.textContent = t('hudPolyPrompt', { name });
+    }
+  }
+
+  _setDrawSmoothMode(smooth) {
+    this.draftProps.smooth = smooth;
+    if (this.activeDraw && this.activeDraw.mode === 'line') {
+      this.activeDraw.smooth = smooth;
+      this.dom.btnHudCurve.classList.toggle('active', smooth);
+      this.dom.btnHudStraight.classList.toggle('active', !smooth);
+      this.render();
+    }
+    this._updateDescriptionPanel();
+  }
+
+  _setDrawUnopenedMode(unopened) {
+    this.draftProps.unopened = unopened;
+    if (this.activeDraw && this.activeDraw.mode === 'line') {
+      this.activeDraw.unopened = unopened;
+      this.dom.btnHudOpened.classList.toggle('active', !unopened);
+      this.dom.btnHudUnopened.classList.toggle('active', unopened);
+      this.render();
+    }
+    this._updateDescriptionPanel();
+  }
+
+  continueLineFeature(feature, atStart = false) {
+    if (!feature || !feature.points || feature.points.length < 2) return;
+    const sym = SYMBOL_MAP[feature.type];
+    this.activeTool = feature.type;
+    this.draftProps = { ...(feature.props || {}) };
+    this._syncToolHighlights();
+    this._updateDescriptionPanel();
+
+    const anchor = atStart ? feature.points[0] : feature.points[feature.points.length - 1];
+    const smooth = feature.props?.smooth !== false;
+    const unopened = !!feature.props?.unopened;
+    this.activeDraw = {
+      mode: 'line',
+      type: feature.type,
+      smooth,
+      unopened,
+      continuingFeature: feature,
+      atStart,
+      points: [{ x: anchor.x, y: anchor.y }]
+    };
+    this.hoverEndpointSnap = null;
+    const symName = sym ? getSymbolText(sym).name : feature.type;
+    this._showDrawHud(`${symName} (${t('continueVerb')})`, 'line', smooth, feature.type, unopened);
+    this.render();
+  }
+
+  _findLineEndpointSnap(wpt, typeId) {
+    const maxDist = 18 / this.zoom;
+    let best = null;
+    let bestDist = maxDist;
+    for (let i = this.features.length - 1; i >= 0; i--) {
+      const f = this.features[i];
+      if (f.kind !== 'line' || f.type !== typeId || !f.points || f.points.length < 2) continue;
+      const first = f.points[0];
+      const last = f.points[f.points.length - 1];
+      const dLast = Math.hypot(wpt.x - last.x, wpt.y - last.y);
+      if (dLast < bestDist) {
+        bestDist = dLast;
+        best = { x: last.x, y: last.y, feature: f, atStart: false };
+      }
+      const dFirst = Math.hypot(wpt.x - first.x, wpt.y - first.y);
+      if (dFirst < bestDist) {
+        bestDist = dFirst;
+        best = { x: first.x, y: first.y, feature: f, atStart: true };
+      }
+    }
+    return best;
+  }
+
+  finishActiveDraw() {
+    if (!this.activeDraw) return;
+    if (this.activeDraw.continuingFeature) {
+      const added = this.activeDraw.points.slice(1).map((p) => ({ x: Math.round(p.x), y: Math.round(p.y) }));
+      if (added.length > 0) {
+        this.pushHistory();
+        const f = this.activeDraw.continuingFeature;
+        if (this.activeDraw.atStart) {
+          f.points = [...added.reverse(), ...f.points];
+        } else {
+          f.points = [...f.points, ...added];
+        }
+        if (!f.props) f.props = {};
+        f.props.smooth = this.activeDraw.smooth;
+        if (UNOPENED_ELIGIBLE_TYPES.has(f.type)) {
+          f.props.unopened = !!this.activeDraw.unopened;
+        }
+        this.selectedId = f.id;
+        this._updateDescriptionPanel();
+      }
+      this.activeDraw = null;
+      this.dom.drawHud.classList.add('hidden');
+      this.render();
+      return;
+    }
+
+    const minPts = this.activeDraw.mode === 'polygon' ? 3 : 2;
+    if (this.activeDraw.points.length >= minPts) {
+      this.pushHistory();
+      const props = { ...this.draftProps, smooth: this.activeDraw.smooth };
+      if (UNOPENED_ELIGIBLE_TYPES.has(this.activeDraw.type)) {
+        props.unopened = !!this.activeDraw.unopened;
+      }
+      const feat = {
+        id: `f_${Date.now()}_${this.nextId++}`,
+        kind: this.activeDraw.mode,
+        type: this.activeDraw.type,
+        points: this.activeDraw.points.map((p) => ({ x: Math.round(p.x), y: Math.round(p.y) })),
+        props
+      };
+      this.features.push(feat);
+      this.selectedId = feat.id;
+      this._updateDescriptionPanel();
+    }
+    this.activeDraw = null;
+    this.dom.drawHud.classList.add('hidden');
+    this.render();
+  }
+
+  cancelActiveDraw() {
+    this.activeDraw = null;
+    this.dom.drawHud.classList.add('hidden');
+  }
+
+  deleteSelected() {
+    if (!this.selectedId) return;
+    this.pushHistory();
+    this.features = this.features.filter((f) => f.id !== this.selectedId);
+    this.selectedId = null;
+    this._updateDescriptionPanel();
+    this.render();
+  }
+
+  _eraseAt(wx, wy) {
+    const r = Math.max(18, this.brushRadius * 0.45);
+    const before = this.features.length;
+    this.features = this.features.filter((f) => !this._featureHitsCircle(f, wx, wy, r));
+    if (this.features.length !== before && this.selectedId && !this.features.some((f) => f.id === this.selectedId)) {
+      this.selectedId = null;
+      this._updateDescriptionPanel();
+    }
+  }
+
+  _featureHitsCircle(f, cx, cy, r) {
+    if (f.kind === 'point' || f.kind === 'label') {
+      return Math.hypot(f.x - cx, f.y - cy) <= r + 10;
+    }
+    if (f.kind === 'building') {
+      const half = Math.max(f.w || 26, f.h || 14) * 0.55;
+      return Math.hypot(f.x - cx, f.y - cy) <= r + half;
+    }
+    if (f.points && f.points.length >= 2) {
+      for (let i = 0; i < f.points.length - 1; i++) {
+        if (pointToSegmentDist(cx, cy, f.points[i], f.points[i + 1]) <= r + 4) return true;
+      }
+      if (f.kind === 'polygon' && pointInPolygon(cx, cy, f.points)) return true;
+    }
+    return false;
+  }
+
+  _findRailSnap(wpt) {
+    const maxDist = 28 / this.zoom;
+    let best = null;
+    let bestDist = maxDist;
+
+    for (let i = this.features.length - 1; i >= 0; i--) {
+      const f = this.features[i];
+      if (f.kind !== 'line' || !f.type || !f.type.startsWith('rail_') || !f.points || f.points.length < 2) continue;
+      const pts = flattenCurvePoints(f.points, f.props?.smooth !== false);
+      for (let k = 0; k < pts.length - 1; k++) {
+        const a = pts[k];
+        const b = pts[k + 1];
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const len2 = dx * dx + dy * dy;
+        if (len2 === 0) continue;
+        const t = Math.max(0, Math.min(1, ((wpt.x - a.x) * dx + (wpt.y - a.y) * dy) / len2));
+        const px = a.x + t * dx;
+        const py = a.y + t * dy;
+        const d = Math.hypot(wpt.x - px, wpt.y - py);
+        if (d < bestDist) {
+          bestDist = d;
+          best = {
+            x: px,
+            y: py,
+            angle: Math.atan2(dy, dx),
+            color: f.type === 'rail_subway' ? (f.props?.color || '#9333EA') : f.type === 'rail_hsr' ? '#1d4ed8' : '#111827',
+            feature: f
+          };
+        }
+      }
+    }
+    return best;
+  }
+
+  _hitTestFeature(wx, wy) {
+    const tol = 12 / this.zoom;
+    // Check top-most first: labels -> points -> buildings -> lines -> polygons
+    for (let i = this.features.length - 1; i >= 0; i--) {
+      const f = this.features[i];
+      if (f.kind === 'label' || f.kind === 'point') {
+        if (Math.hypot(f.x - wx, f.y - wy) <= tol + 10) return f;
+      }
+    }
+    for (let i = this.features.length - 1; i >= 0; i--) {
+      const f = this.features[i];
+      if (f.kind === 'building') {
+        const dx = wx - f.x;
+        const dy = wy - f.y;
+        const rad = -((Number(f.props?.rotation) || 0) * Math.PI) / 180;
+        const lx = dx * Math.cos(rad) - dy * Math.sin(rad);
+        const ly = dx * Math.sin(rad) + dy * Math.cos(rad);
+        if (Math.abs(lx) <= (f.w || 26) / 2 + tol && Math.abs(ly) <= (f.h || 14) / 2 + tol) return f;
+      }
+    }
+    for (let i = this.features.length - 1; i >= 0; i--) {
+      const f = this.features[i];
+      if (f.kind === 'line' && f.points) {
+        const pts = flattenCurvePoints(f.points, f.props?.smooth !== false);
+        for (let k = 0; k < pts.length - 1; k++) {
+          if (pointToSegmentDist(wx, wy, pts[k], pts[k + 1]) <= tol + 4) return f;
+        }
+      }
+    }
+    for (let i = this.features.length - 1; i >= 0; i--) {
+      const f = this.features[i];
+      if (f.kind === 'polygon' && f.points && pointInPolygon(wx, wy, f.points)) return f;
+    }
+    return null;
+  }
+
+  _updateTelemetry(wpt) {
+    const worldW = this.terrain.worldW;
+    const worldH = this.terrain.worldH;
+    const cx = Math.max(0, Math.min(worldW, wpt.x));
+    const cy = Math.max(0, Math.min(worldH, wpt.y));
+    const xKm = (cx / this.terrain.pxPerKm).toFixed(2);
+    const yKm = (cy / this.terrain.pxPerKm).toFixed(2);
+    const elev = Math.round(this.terrain.sampleElevation(cx, cy));
+    const relSea = elev - this.terrain.seaLevel;
+    this.dom.cursorTelemetry.textContent = t('telemetry', {
+      x: xKm,
+      y: yKm,
+      elev,
+      water: relSea <= 0 ? t('telemetryWater') : ''
+    });
+  }
+
+  // === MAP SIZE (KM) & .VRMAP SAVE / LOAD / PNG EXPORT ===
+  applyMapSize(widthKm, heightKm, preserve = true) {
+    this.pushHistory();
+    this.cancelActiveDraw();
+    this.selectedId = null;
+    const oldW = this.terrain.worldW;
+    const oldH = this.terrain.worldH;
+
+    this.terrain.resizeDimensions(widthKm, heightKm, preserve);
+
+    if (preserve) {
+      const sx = this.terrain.worldW / oldW;
+      const sy = this.terrain.worldH / oldH;
+      for (const f of this.features) {
+        if (f.points) {
+          f.points = f.points.map((p) => ({ x: p.x * sx, y: p.y * sy }));
+        } else {
+          f.x *= sx;
+          f.y *= sy;
+          if (f.kind === 'building') {
+            f.w = Math.max(8, Math.round((f.w || 26) * sx));
+            f.h = Math.max(8, Math.round((f.h || 14) * sy));
+          }
+        }
+      }
+    } else {
+      this.features = [];
+    }
+
+    this._updateTerrainReadout();
+    this._updateMapSizeUI();
+    this._updateDescriptionPanel();
+    this.fitToViewport();
+    this.render();
+  }
+
+  saveVrmapFile() {
+    const data = {
+      format: 'vrmap',
+      version: 2,
+      app: 'VirtualMapStudio',
+      savedAt: new Date().toISOString(),
+      widthKm: this.terrain.widthKm,
+      heightKm: this.terrain.heightKm,
+      seaLevel: this.terrain.seaLevel,
+      contourInterval: this.terrain.contourInterval,
+      gridCols: this.terrain.gridCols,
+      gridRows: this.terrain.gridRows,
+      heights: Array.from(this.terrain.heights),
+      layers: { ...this.layers },
+      features: this.features
+    };
+    const blob = new Blob([JSON.stringify(data)], { type: 'application/x-vrmap+json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `virtual-map-${this.terrain.widthKm}x${this.terrain.heightKm}km-${Date.now()}.vrmap`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  loadVrmapFromInput(e) {
+    const file = e.target.files?.[0];
+    if (file) this.readVrmapFile(file);
+    e.target.value = '';
+  }
+
+  readVrmapFile(file) {
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const data = JSON.parse(String(reader.result));
+        if (!data || (!Array.isArray(data.features) && !Array.isArray(data.heights))) {
+          throw new Error('Invalid vrmap payload');
+        }
+        this.pushHistory();
+        this.cancelActiveDraw();
+        this.selectedId = null;
+
+        const wKm = Number(data.widthKm) || 12;
+        const hKm = Number(data.heightKm) || 9;
+        this.terrain.resizeDimensions(wKm, hKm, false);
+
+        if (Array.isArray(data.heights) && data.heights.length === this.terrain.heights.length) {
+          this.terrain.restoreState({
+            widthKm: wKm,
+            heightKm: hKm,
+            heights: new Float32Array(data.heights),
+            seaLevel: Number(data.seaLevel) || 0,
+            contourInterval: Number(data.contourInterval) || 10
+          });
+        } else {
+          this.terrain.seaLevel = Number(data.seaLevel) || 0;
+          this.terrain.contourInterval = Number(data.contourInterval) || 10;
+          this.terrain.dirty = true;
+        }
+
+        this.features = Array.isArray(data.features) ? data.features : [];
+        if (data.layers && typeof data.layers === 'object') {
+          Object.assign(this.layers, data.layers);
+          for (const key of Object.keys(this.layers)) {
+            const el = document.getElementById(`layer-${key}`);
+            if (el) el.checked = !!this.layers[key];
+          }
+        }
+
+        document.getElementById('select-contour-interval').value = String(this.terrain.contourInterval);
+        this._updateTerrainReadout();
+        this._updateMapSizeUI();
+        this._updateDescriptionPanel();
+        this.fitToViewport();
+        this.render();
+      } catch (err) {
+        alert(t('vrmapError'));
+      }
+    };
+    reader.readAsText(file);
+  }
+
+  exportPNG() {
+    const worldW = this.terrain.worldW;
+    const worldH = this.terrain.worldH;
+    const exp = document.createElement('canvas');
+    exp.width = worldW;
+    exp.height = worldH;
+    const ctx = exp.getContext('2d');
+
+    renderMapScene(
+      ctx,
+      {
+        terrain: this.terrain,
+        features: this.features,
+        layers: this.layers,
+        selectedId: null,
+        activeDraw: null,
+        hoverWorld: null,
+        brushCursor: null,
+        activeTool: 'select'
+      },
+      {
+        width: worldW,
+        height: worldH,
+        panX: 0,
+        panY: 0,
+        zoom: 1,
+        isExport: true
+      }
+    );
+
+    // Draw authentic Scale Bar (축척) in bottom-right corner of exported PNG
+    const info = computeScaleBarInfo(this.terrain.pxPerKm, 1.0);
+    const padX = 28;
+    const padY = 24;
+    const boxW = Math.max(150, info.barPx + 36);
+    const boxH = 56;
+    const bx = worldW - boxW - padX;
+    const by = worldH - boxH - padY;
+
+    ctx.save();
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.93)';
+    ctx.strokeStyle = '#607391';
+    ctx.lineWidth = 1.5;
+    ctx.fillRect(bx, by, boxW, boxH);
+    ctx.strokeRect(bx, by, boxW, boxH);
+
+    ctx.font = 'bold 12px sans-serif';
+    ctx.fillStyle = '#1f2c42';
+    ctx.textAlign = 'left';
+    ctx.fillText(`▲ N  (${this.terrain.widthKm}×${this.terrain.heightKm}km)`, bx + 14, by + 18);
+    ctx.textAlign = 'right';
+    ctx.fillText(info.ratioText, bx + boxW - 14, by + 18);
+
+    const sx = bx + 18;
+    const sy = by + 26;
+    const segW = info.barPx / 4;
+    for (let i = 0; i < 4; i++) {
+      ctx.fillStyle = i % 2 === 0 ? '#3d6cb9' : '#ffffff';
+      ctx.fillRect(sx + i * segW, sy, segW, 9);
+    }
+    ctx.strokeStyle = '#284c87';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(sx, sy, info.barPx, 9);
+
+    ctx.font = 'bold 12px sans-serif';
+    ctx.fillStyle = '#1d293d';
+    ctx.textAlign = 'left';
+    ctx.fillText('0', sx, sy + 22);
+    ctx.textAlign = 'center';
+    ctx.fillText(info.halfLabel, sx + info.barPx / 2, sy + 22);
+    ctx.textAlign = 'right';
+    ctx.fillText(info.fullLabel, sx + info.barPx, sy + 22);
+    ctx.restore();
+
+    const link = document.createElement('a');
+    link.download = `virtual-map-${this.terrain.widthKm}x${this.terrain.heightKm}km-${Date.now()}.png`;
+    link.href = exp.toDataURL('image/png');
+    link.click();
+  }
+
+  render() {
+    const ctx = this.dom.canvas.getContext('2d');
+    ctx.save();
+    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    renderMapScene(
+      ctx,
+      {
+        terrain: this.terrain,
+        features: this.features,
+        layers: this.layers,
+        selectedId: this.selectedId,
+        activeDraw: this.activeDraw,
+        hoverWorld: this.hoverWorld,
+        hoverSnap: this.hoverSnap,
+        hoverEndpointSnap: this.hoverEndpointSnap,
+        brushCursor: this.brushCursor,
+        activeTool: this.activeTool
+      },
+      {
+        width: this.viewW,
+        height: this.viewH,
+        panX: this.panX,
+        panY: this.panY,
+        zoom: this.zoom,
+        isExport: false
+      }
+    );
+    ctx.restore();
+  }
+}
+
+function pointToSegmentDist(px, py, a, b) {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const len2 = dx * dx + dy * dy;
+  if (len2 === 0) return Math.hypot(px - a.x, py - a.y);
+  const t = Math.max(0, Math.min(1, ((px - a.x) * dx + (py - a.y) * dy) / len2));
+  return Math.hypot(px - (a.x + t * dx), py - (a.y + t * dy));
+}
+
+function pointInPolygon(px, py, pts) {
+  let inside = false;
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+    const xi = pts[i].x, yi = pts[i].y;
+    const xj = pts[j].x, yj = pts[j].y;
+    const intersect = yi > py !== yj > py && px < ((xj - xi) * (py - yi)) / (yj - yi + 1e-9) + xi;
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+window.addEventListener('DOMContentLoaded', () => {
+  window.__mapApp = new VirtualMapApp();
+});
