@@ -17,6 +17,7 @@
   "build": {
     "appId": "com.virtualmapstudio.app",
     "productName": "Virtual Map Studio",
+    "afterPack": "electron/afterPack.js",
     "directories": {
       "buildResources": "build",
       "output": "dist"
