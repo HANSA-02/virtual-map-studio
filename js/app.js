@@ -1,8 +1,8 @@
-import { CATEGORIES, SYMBOL_CATALOG, SYMBOL_MAP, SUBWAY_COLORS, UNOPENED_ELIGIBLE_TYPES, drawSymbolThumbnail } from './catalog.js?v=10';
+import { CATEGORIES, SYMBOL_CATALOG, SYMBOL_MAP, SUBWAY_COLORS, UNOPENED_ELIGIBLE_TYPES, drawSymbolThumbnail } from './catalog.js?v=11';
 import { TerrainEngine } from './terrain.js?v=9';
-import { renderMapScene, computeScaleBarInfo, flattenCurvePoints, getBuildingRotateHandle, getBridgeHalfSize, getBridgeResizeHandle } from './renderer.js?v=10';
+import { renderMapScene, computeScaleBarInfo, flattenCurvePoints, getBuildingRotateHandle, getBridgeHalfSize, getBridgeResizeHandle } from './renderer.js?v=11';
 import { buildSampleMap } from './sampleMap.js?v=3';
-import { getLang, setLang, t, getSymbolText } from './i18n.js?v=10';
+import { getLang, setLang, t, getSymbolText } from './i18n.js?v=11';
 import { BUILDING_SHAPES, findOverlappingBuildingCluster, mergeBuildings, isPointInBuilding } from './buildingGeometry.js?v=3';
 import { ROAD_GRADE_STANDARDS, evaluateRoadSegmentGrade } from './grade.js?v=10';
 import {
@@ -378,9 +378,6 @@ class VirtualMapApp {
     });
     canvas.addEventListener('contextmenu', (e) => {
       e.preventDefault();
-      if (!this.lastRightDragMoved && this.activeDraw) {
-        this.finishActiveDraw();
-      }
       this.lastRightDragMoved = false;
     });
 
@@ -1936,9 +1933,10 @@ class VirtualMapApp {
       const clampedFactor = Math.max(0.75, Math.min(1.35, zoomScale));
       this.zoomAtPoint(sx, sy, clampedFactor);
     } else {
-      // Trackpad two-finger swipe / scroll pans the map in all directions
+      // Trackpad two-finger swipe / scroll pans the map in all directions without interrupting active draw
       this.panX -= e.deltaX;
       this.panY -= e.deltaY;
+      this.hoverWorld = this.screenToWorld(sx, sy);
       this._updateScrollbars();
       this.render();
     }
