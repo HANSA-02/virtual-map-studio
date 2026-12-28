@@ -35,6 +35,10 @@ class VirtualMapApp {
     this.draftProps = {};
     this.brushRadius = 90;
     this.brushStrength = 14;
+    this.brushShape = 'circle'; // 'circle' | 'ellipse' | 'line'
+    this.brushAngle = 0;
+    this.brushAspect = 2.4;
+    this.terrainLineStart = null;
 
     // Viewport / Camera State
     this.zoom = 0.65;
@@ -580,8 +584,76 @@ class VirtualMapApp {
         <div class="desc-name">${t(isUp ? 'terrainUpTitle' : 'terrainDownTitle')}</div>
         <p class="desc-text">${t(isUp ? 'terrainUpDesc' : 'terrainDownDesc')}</p>
       `;
+
+      // 3-way Brush Shape Selector: 원형 | 타원형 | 일자형
+      const shapeRow = document.createElement('div');
+      shapeRow.className = 'prop-row';
+      shapeRow.innerHTML = `<label>${t('brushShape')}</label>`;
+      const seg = document.createElement('div');
+      seg.className = 'segmented-toggle cols-3';
+      [
+        ['circle', 'shapeCircle'],
+        ['ellipse', 'shapeEllipse'],
+        ['line', 'shapeLine']
+      ].forEach(([shapeId, key]) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = `seg-btn ${this.brushShape === shapeId ? 'active' : ''}`;
+        b.textContent = t(key);
+        b.addEventListener('click', () => {
+          this.brushShape = shapeId;
+          this.terrainLineStart = null;
+          this._updateDescriptionPanel();
+          this.render();
+        });
+        seg.appendChild(b);
+      });
+      shapeRow.appendChild(seg);
+      card.appendChild(shapeRow);
+
       card.appendChild(this._buildBrushRadiusControl());
       card.appendChild(this._buildBrushStrengthControl());
+
+      if (this.brushShape === 'ellipse') {
+        const angRow = document.createElement('div');
+        angRow.className = 'prop-row';
+        angRow.innerHTML = `<label>${t('brushAngle', { val: this.brushAngle })}</label>`;
+        const angInp = document.createElement('input');
+        angInp.type = 'range';
+        angInp.min = '-180';
+        angInp.max = '180';
+        angInp.step = '5';
+        angInp.value = String(this.brushAngle);
+        angInp.addEventListener('input', (e) => {
+          this.brushAngle = Number(e.target.value);
+          angRow.querySelector('label').textContent = t('brushAngle', { val: this.brushAngle });
+          this.render();
+        });
+        angRow.appendChild(angInp);
+        card.appendChild(angRow);
+
+        const aspRow = document.createElement('div');
+        aspRow.className = 'prop-row';
+        aspRow.innerHTML = `<label>${t('brushAspect', { val: this.brushAspect.toFixed(1) })}</label>`;
+        const aspInp = document.createElement('input');
+        aspInp.type = 'range';
+        aspInp.min = '1.4';
+        aspInp.max = '4.0';
+        aspInp.step = '0.2';
+        aspInp.value = String(this.brushAspect);
+        aspInp.addEventListener('input', (e) => {
+          this.brushAspect = Number(e.target.value);
+          aspRow.querySelector('label').textContent = t('brushAspect', { val: this.brushAspect.toFixed(1) });
+          this.render();
+        });
+        aspRow.appendChild(aspInp);
+        card.appendChild(aspRow);
+      } else if (this.brushShape === 'line') {
+        const tip = document.createElement('p');
+        tip.className = 'desc-text';
+        tip.textContent = t('lineBrushTip');
+        card.appendChild(tip);
+      }
 
       const globalRow = document.createElement('div');
       globalRow.className = 'prop-actions';
@@ -1142,10 +1214,20 @@ class VirtualMapApp {
 
     // Terrain Sculpt Brush
     if (this.activeTool === 'terrain-up' || this.activeTool === 'terrain-down') {
+      if (this.brushShape === 'line') {
+        this.terrainLineStart = { x: wpt.x, y: wpt.y };
+        this.isBrushing = true;
+        this.render();
+        return;
+      }
       this.pushHistory();
       this.isBrushing = true;
       const sign = this.activeTool === 'terrain-up' ? 1 : -1;
-      this.terrain.applyBrush(wpt.x, wpt.y, this.brushRadius, sign * this.brushStrength);
+      this.terrain.applyBrush(wpt.x, wpt.y, this.brushRadius, sign * this.brushStrength, {
+        shape: this.brushShape,
+        angle: this.brushAngle,
+        aspect: this.brushAspect
+      });
       this._updateTelemetry(wpt);
       this.render();
       return;
@@ -1289,7 +1371,14 @@ class VirtualMapApp {
       !this.activeDraw && hoverSym?.drawMode === 'line'
         ? this._findLineEndpointSnap(wpt, hoverSym.id)
         : null;
-    this.brushCursor = { x: wpt.x, y: wpt.y, radius: this.brushRadius };
+    this.brushCursor = {
+      x: wpt.x,
+      y: wpt.y,
+      radius: this.brushRadius,
+      shape: this.brushShape,
+      angle: this.brushAngle,
+      aspect: this.brushAspect
+    };
     this._updateTelemetry(wpt);
 
     if (this.isPanning && this.panStart) {
@@ -1307,8 +1396,16 @@ class VirtualMapApp {
 
     if (this.isBrushing) {
       if (this.activeTool === 'terrain-up' || this.activeTool === 'terrain-down') {
+        if (this.brushShape === 'line') {
+          this.render();
+          return;
+        }
         const sign = this.activeTool === 'terrain-up' ? 1 : -1;
-        this.terrain.applyBrush(wpt.x, wpt.y, this.brushRadius, sign * (this.brushStrength * 0.45));
+        this.terrain.applyBrush(wpt.x, wpt.y, this.brushRadius, sign * (this.brushStrength * 0.45), {
+          shape: this.brushShape,
+          angle: this.brushAngle,
+          aspect: this.brushAspect
+        });
         this.render();
       } else if (this.activeTool === 'eraser') {
         this._eraseAt(wpt.x, wpt.y);
@@ -1371,6 +1468,22 @@ class VirtualMapApp {
     }
 
     if (this.isBrushing) {
+      if (this.brushShape === 'line' && this.terrainLineStart && (this.activeTool === 'terrain-up' || this.activeTool === 'terrain-down')) {
+        const { sx, sy } = this._eventCanvasCoords(e);
+        const end = this.screenToWorld(sx, sy);
+        const sign = this.activeTool === 'terrain-up' ? 1 : -1;
+        this.pushHistory();
+        this.terrain.applyLineBrush(
+          this.terrainLineStart.x,
+          this.terrainLineStart.y,
+          end.x,
+          end.y,
+          this.brushRadius,
+          sign * this.brushStrength * 1.4
+        );
+        this.terrainLineStart = null;
+        this.render();
+      }
       this.isBrushing = false;
       return;
     }
@@ -1977,6 +2090,7 @@ class VirtualMapApp {
         hoverSnap: this.hoverSnap,
         hoverEndpointSnap: this.hoverEndpointSnap,
         brushCursor: this.brushCursor,
+        terrainLineStart: this.terrainLineStart,
         activeTool: this.activeTool
       },
       {

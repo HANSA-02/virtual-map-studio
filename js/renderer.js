@@ -334,24 +334,57 @@ export function renderMapScene(ctx, state, viewportInfo) {
     }
 
     if (brushCursor && (activeTool === 'terrain-up' || activeTool === 'terrain-down' || activeTool === 'eraser')) {
-      ctx.save();
-      ctx.beginPath();
-      ctx.arc(brushCursor.x, brushCursor.y, brushCursor.radius, 0, Math.PI * 2);
-      ctx.strokeStyle =
+      const strokeCol =
         activeTool === 'terrain-up'
           ? 'rgba(221, 115, 44, 0.9)'
           : activeTool === 'terrain-down'
           ? 'rgba(47, 102, 190, 0.9)'
           : 'rgba(220, 38, 38, 0.9)';
-      ctx.fillStyle =
+      const fillCol =
         activeTool === 'terrain-up'
-          ? 'rgba(221, 115, 44, 0.12)'
+          ? 'rgba(221, 115, 44, 0.14)'
           : activeTool === 'terrain-down'
-          ? 'rgba(47, 102, 190, 0.12)'
+          ? 'rgba(47, 102, 190, 0.14)'
           : 'rgba(220, 38, 38, 0.12)';
+
+      ctx.save();
+      ctx.strokeStyle = strokeCol;
+      ctx.fillStyle = fillCol;
       ctx.lineWidth = 2 / zoom;
-      ctx.fill();
-      ctx.stroke();
+
+      const shape = activeTool === 'eraser' ? 'circle' : brushCursor.shape || 'circle';
+      if (shape === 'line' && state.terrainLineStart) {
+        const st = state.terrainLineStart;
+        ctx.beginPath();
+        ctx.lineCap = 'round';
+        ctx.lineWidth = brushCursor.radius * 2;
+        ctx.strokeStyle = fillCol;
+        ctx.moveTo(st.x, st.y);
+        ctx.lineTo(brushCursor.x, brushCursor.y);
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.setLineDash([7 / zoom, 5 / zoom]);
+        ctx.lineWidth = 2 / zoom;
+        ctx.strokeStyle = strokeCol;
+        ctx.moveTo(st.x, st.y);
+        ctx.lineTo(brushCursor.x, brushCursor.y);
+        ctx.stroke();
+      } else if (shape === 'ellipse') {
+        const aspect = Math.max(1.2, Math.min(4.5, brushCursor.aspect || 2.4));
+        const rx = brushCursor.radius * 1.35;
+        const ry = rx / aspect;
+        const rad = ((brushCursor.angle || 0) * Math.PI) / 180;
+        ctx.beginPath();
+        ctx.ellipse(brushCursor.x, brushCursor.y, rx, ry, rad, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      } else {
+        ctx.beginPath();
+        ctx.arc(brushCursor.x, brushCursor.y, brushCursor.radius, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
       ctx.restore();
     }
   }

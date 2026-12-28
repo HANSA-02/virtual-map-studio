@@ -120,14 +120,23 @@ export class TerrainEngine {
   }
 
   /**
-   * Sculpt elevation smoothly around (wx, wy)
+   * Sculpt elevation smoothly around (wx, wy) in circle or rotated ellipse shape
    */
-  applyBrush(wx, wy, radius, delta) {
-    const minCol = Math.max(0, Math.floor((wx - radius) / this.gridCell));
-    const maxCol = Math.min(this.gridCols - 1, Math.ceil((wx + radius) / this.gridCell));
-    const minRow = Math.max(0, Math.floor((wy - radius) / this.gridCell));
-    const maxRow = Math.min(this.gridRows - 1, Math.ceil((wy + radius) / this.gridCell));
-    const r2 = radius * radius;
+  applyBrush(wx, wy, radius, delta, options = {}) {
+    const shape = options.shape || 'circle';
+    const aspect = Math.max(1.2, Math.min(4.5, Number(options.aspect) || 2.4));
+    const rad = ((Number(options.angle) || 0) * Math.PI) / 180;
+    const cosA = Math.cos(rad);
+    const sinA = Math.sin(rad);
+
+    const rx = shape === 'ellipse' ? radius * 1.35 : radius;
+    const ry = shape === 'ellipse' ? (radius * 1.35) / aspect : radius;
+    const boundR = Math.max(rx, ry);
+
+    const minCol = Math.max(0, Math.floor((wx - boundR) / this.gridCell));
+    const maxCol = Math.min(this.gridCols - 1, Math.ceil((wx + boundR) / this.gridCell));
+    const minRow = Math.max(0, Math.floor((wy - boundR) / this.gridCell));
+    const maxRow = Math.min(this.gridRows - 1, Math.ceil((wy + boundR) / this.gridCell));
 
     for (let r = minRow; r <= maxRow; r++) {
       const py = r * this.gridCell;
@@ -135,9 +144,45 @@ export class TerrainEngine {
       for (let c = minCol; c <= maxCol; c++) {
         const px = c * this.gridCell;
         const dx = px - wx;
-        const d2 = dx * dx + dy * dy;
-        if (d2 >= r2) continue;
-        const t = Math.sqrt(d2) / radius;
+        let t;
+        if (shape === 'ellipse') {
+          const lx = dx * cosA + dy * sinA;
+          const ly = -dx * sinA + dy * cosA;
+          t = Math.hypot(lx / rx, ly / ry);
+        } else {
+          t = Math.hypot(dx, dy) / radius;
+        }
+        if (t >= 1) continue;
+        const weight = 0.5 * (1 + Math.cos(Math.PI * t));
+        const idx = r * this.gridCols + c;
+        this.heights[idx] = Math.max(-200, Math.min(1200, this.heights[idx] + delta * weight));
+      }
+    }
+    this.dirty = true;
+  }
+
+  /**
+   * Sculpt a straight linear ridge or valley along segment (x1, y1) -> (x2, y2)
+   */
+  applyLineBrush(x1, y1, x2, y2, radius, delta) {
+    const minCol = Math.max(0, Math.floor((Math.min(x1, x2) - radius) / this.gridCell));
+    const maxCol = Math.min(this.gridCols - 1, Math.ceil((Math.max(x1, x2) + radius) / this.gridCell));
+    const minRow = Math.max(0, Math.floor((Math.min(y1, y2) - radius) / this.gridCell));
+    const maxRow = Math.min(this.gridRows - 1, Math.ceil((Math.max(y1, y2) + radius) / this.gridCell));
+
+    const segDx = x2 - x1;
+    const segDy = y2 - y1;
+    const len2 = segDx * segDx + segDy * segDy;
+
+    for (let r = minRow; r <= maxRow; r++) {
+      const py = r * this.gridCell;
+      for (let c = minCol; c <= maxCol; c++) {
+        const px = c * this.gridCell;
+        const tProj = len2 > 1e-4 ? Math.max(0, Math.min(1, ((px - x1) * segDx + (py - y1) * segDy) / len2)) : 0;
+        const cx = x1 + tProj * segDx;
+        const cy = y1 + tProj * segDy;
+        const t = Math.hypot(px - cx, py - cy) / radius;
+        if (t >= 1) continue;
         const weight = 0.5 * (1 + Math.cos(Math.PI * t));
         const idx = r * this.gridCols + c;
         this.heights[idx] = Math.max(-200, Math.min(1200, this.heights[idx] + delta * weight));

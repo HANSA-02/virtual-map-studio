@@ -1089,6 +1089,10 @@ input, select, textarea {
   flex: 1;
 }
 
+.segmented-toggle.cols-3 {
+  grid-template-columns: 1fr 1fr 1fr;
+}
+
 .seg-btn {
   border: 1px solid transparent;
   background: transparent;
