@@ -4,8 +4,8 @@
  * dynamic water/coastlines, buildings, zones, boundaries, symbols, and halo typography.
  */
 
-import { drawPointSymbol } from './catalog.js?v=21';
-import { t } from './i18n.js?v=21';
+import { drawPointSymbol } from './catalog.js?v=22';
+import { t } from './i18n.js?v=22';
 import { traceLocalBuildingPath } from './buildingGeometry.js?v=5';
 import { evaluateRoadGradeSpans } from './grade.js?v=15';
 
@@ -217,7 +217,7 @@ export function renderMapScene(ctx, state, viewportInfo) {
   if (layers.zones) {
     for (const f of features) {
       if (f.kind === 'polygon') {
-        drawZoneFeature(ctx, f);
+        drawZoneFeature(ctx, f, state);
       }
     }
   }
@@ -587,20 +587,43 @@ function drawManualContour(ctx, f) {
   ctx.restore();
 }
 
-function drawZoneFeature(ctx, f) {
+function drawZoneFeature(ctx, f, state = null) {
   if (!f.points || f.points.length < 3) return;
+  const hideColor = !!f.props?.hideColor || !!state?.hiddenZoneColors?.[f.type];
   ctx.save();
   tracePolyline(ctx, f.points, false, true);
 
-  switch (f.type) {
-    case 'zone_urban':
-      ctx.fillStyle = 'rgba(247, 206, 224, 0.42)';
-      ctx.fill();
-      ctx.strokeStyle = '#e06299';
-      ctx.lineWidth = 1.2;
-      ctx.stroke();
-      break;
-    case 'zone_water':
+  if (!hideColor) {
+    switch (f.type) {
+      case 'zone_urban':
+        ctx.fillStyle = 'rgba(247, 206, 224, 0.42)';
+        ctx.fill();
+        ctx.strokeStyle = '#e06299';
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+        break;
+      case 'zone_apartment':
+        ctx.fillStyle = 'rgba(196, 139, 82, 0.28)';
+        ctx.fill();
+        ctx.strokeStyle = '#c48b52';
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+        break;
+      case 'zone_housing':
+        ctx.fillStyle = 'rgba(255, 204, 153, 0.38)';
+        ctx.fill();
+        ctx.strokeStyle = '#d99b52';
+        ctx.lineWidth = 1.3;
+        ctx.stroke();
+        break;
+      case 'zone_commercial':
+        ctx.fillStyle = 'rgba(83, 87, 181, 0.24)';
+        ctx.fill();
+        ctx.strokeStyle = '#5357b5';
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+        break;
+      case 'zone_water':
       ctx.fillStyle = '#bce2f7';
       ctx.fill();
       ctx.strokeStyle = '#2d6fa6';
@@ -679,14 +702,15 @@ function drawZoneFeature(ctx, f) {
       ctx.lineWidth = 1.8;
       ctx.stroke();
       break;
-    case 'zone_coral':
-      ctx.fillStyle = 'rgba(254, 205, 211, 0.28)';
-      ctx.fill();
-      ctx.setLineDash([3, 3]);
-      ctx.strokeStyle = '#e11d48';
-      ctx.lineWidth = 1.6;
-      ctx.stroke();
-      break;
+      case 'zone_coral':
+        ctx.fillStyle = 'rgba(254, 205, 211, 0.28)';
+        ctx.fill();
+        ctx.setLineDash([3, 3]);
+        ctx.strokeStyle = '#e11d48';
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+        break;
+    }
   }
 
   ctx.setLineDash([]);

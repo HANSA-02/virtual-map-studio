@@ -1,4 +1,4 @@
-import { t } from './i18n.js?v=21';
+import { t } from './i18n.js?v=22';
 
 /**
  * Korean Cartographic Symbol Catalog (우리나라 기호 · 공통 기호 · 세계 기호)
@@ -72,6 +72,36 @@ export const SYMBOL_CATALOG = [
     drawMode: 'polygon',
     defaultProps: { label: '영통동' },
     description: '클릭하여 시가지(도시·주거·상업 밀집 구역) 다각형을 그립니다. 더블클릭 또는 Enter로 완료합니다.'
+  },
+  {
+    id: 'zone_apartment',
+    name: '아파트단지 (자동 건물)',
+    shortName: '아파트단지',
+    category: 'basic',
+    origin: '자동 단지',
+    drawMode: 'polygon',
+    defaultProps: { label: '', density: 'normal', buildingScale: 1, hideColor: false },
+    description: '영역을 그리면 지도 축척과 단지 크기에 맞추어 판상형·ㄱ자·탑상형 아파트 동을 자동 배치합니다. 영역 색상(#c48b52)을 끄거나 건물 배치를 다시 만들 수 있습니다.'
+  },
+  {
+    id: 'zone_housing',
+    name: '주택·빌라단지 (자동 건물)',
+    shortName: '주택단지',
+    category: 'basic',
+    origin: '자동 단지',
+    drawMode: 'polygon',
+    defaultProps: { label: '', density: 'normal', buildingScale: 1, hideColor: false },
+    description: '영역을 그리면 인접 및 내부 도로 방향에 맞춰 축척 비례 연립·다세대·빌라 건물을 자동 생성합니다. 영역 색상(#FFCC99) 끄기 및 재생성을 지원합니다.'
+  },
+  {
+    id: 'zone_commercial',
+    name: '상업단지 (자동 건물)',
+    shortName: '상업단지',
+    category: 'basic',
+    origin: '자동 단지',
+    drawMode: 'polygon',
+    defaultProps: { label: '', density: 'normal', buildingScale: 1, hideColor: false },
+    description: '영역을 그리면 지도 축척과 주변 도로축에 맞춰 상가·오피스·복합 건물을 자동 배치합니다. 영역 색상(#5357b5) 끄기 및 재생성을 지원합니다.'
   },
   {
     id: 'zone_water',
@@ -1035,6 +1065,42 @@ function drawZonePreview(ctx, id, cx, cy, rx, ry) {
       ctx.moveTo(cx, cy - ry * 0.6);
       ctx.lineTo(cx, cy + ry * 0.6);
       ctx.stroke();
+      break;
+    case 'zone_apartment':
+      ctx.fillStyle = 'rgba(196, 139, 82, 0.45)';
+      ctx.fill();
+      ctx.strokeStyle = '#c48b52';
+      ctx.lineWidth = 1.3;
+      ctx.stroke();
+      ctx.fillStyle = '#475569';
+      ctx.fillRect(cx - 6.5, cy - 4.5, 6, 2.3);
+      ctx.fillRect(cx + 1, cy - 3.5, 5.5, 2.3);
+      ctx.fillRect(cx - 5, cy + 1, 7, 2.3);
+      break;
+    case 'zone_housing':
+      ctx.fillStyle = 'rgba(255, 204, 153, 0.62)';
+      ctx.fill();
+      ctx.strokeStyle = '#d99b52';
+      ctx.lineWidth = 1.3;
+      ctx.stroke();
+      ctx.fillStyle = '#475569';
+      ctx.fillRect(cx - 6, cy - 4, 3.2, 2.6);
+      ctx.fillRect(cx - 1.5, cy - 4, 3.2, 2.6);
+      ctx.fillRect(cx + 3, cy - 4, 3.2, 2.6);
+      ctx.fillRect(cx - 6, cy + 1, 3.2, 2.6);
+      ctx.fillRect(cx - 1.5, cy + 1, 3.2, 2.6);
+      ctx.fillRect(cx + 3, cy + 1, 3.2, 2.6);
+      break;
+    case 'zone_commercial':
+      ctx.fillStyle = 'rgba(83, 87, 181, 0.42)';
+      ctx.fill();
+      ctx.strokeStyle = '#5357b5';
+      ctx.lineWidth = 1.3;
+      ctx.stroke();
+      ctx.fillStyle = '#334155';
+      ctx.fillRect(cx - 6, cy - 4.5, 5, 4);
+      ctx.fillRect(cx + 0.5, cy - 4.5, 5.5, 3);
+      ctx.fillRect(cx - 4, cy + 0.8, 8, 3.6);
       break;
     case 'zone_water':
       ctx.fillStyle = '#bce2f7';

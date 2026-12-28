@@ -1,10 +1,11 @@
-import { CATEGORIES, SYMBOL_CATALOG, SYMBOL_MAP, SUBWAY_COLORS, UNOPENED_ELIGIBLE_TYPES, drawSymbolThumbnail } from './catalog.js?v=21';
+import { CATEGORIES, SYMBOL_CATALOG, SYMBOL_MAP, SUBWAY_COLORS, UNOPENED_ELIGIBLE_TYPES, drawSymbolThumbnail } from './catalog.js?v=22';
 import { TerrainEngine } from './terrain.js?v=9';
-import { renderMapScene, computeScaleBarInfo, flattenCurvePoints, getBuildingRotateHandle, getBridgeHalfSize, getBridgeResizeHandle, getBuildingResizeHandles, getBridgeBendHandle, getRoadShieldPose, getRoadLabelPose, getRoadLabelRotateHandle } from './renderer.js?v=21';
+import { renderMapScene, computeScaleBarInfo, flattenCurvePoints, getBuildingRotateHandle, getBridgeHalfSize, getBridgeResizeHandle, getBuildingResizeHandles, getBridgeBendHandle, getRoadShieldPose, getRoadLabelPose, getRoadLabelRotateHandle } from './renderer.js?v=22';
 import { buildSampleMap } from './sampleMap.js?v=4';
-import { getLang, setLang, t, getSymbolText } from './i18n.js?v=21';
+import { getLang, setLang, t, getSymbolText } from './i18n.js?v=22';
 import { renderManualModalContent } from './manualContent.js?v=19';
 import { BUILDING_SHAPES, findOverlappingBuildingCluster, mergeBuildings, isPointInBuilding } from './buildingGeometry.js?v=3';
+import { AUTO_BUILDING_ZONE_TYPES, generateBuildingsForZone } from './zoneGenerator.js?v=1';
 import { ROAD_GRADE_STANDARDS, ROAD_DECK_WIDTHS, evaluateRoadSegmentGrade, evaluateRoadGradeSpans, mergeBridgeSpans } from './grade.js?v=15';
 import {
   detectExternalFileKind,
@@ -45,6 +46,11 @@ class VirtualMapApp {
 
     // Default properties for next created feature
     this.draftProps = {};
+    this.hiddenZoneColors = {
+      zone_apartment: false,
+      zone_housing: false,
+      zone_commercial: false
+    };
     this.gradeLimitEnabled = true;
     this.brushRadius = 90;
     this.brushStrength = 14;
@@ -867,6 +873,36 @@ class VirtualMapApp {
         card.appendChild(tip);
       }
 
+      if (selectedFeature && AUTO_BUILDING_ZONE_TYPES.has(selectedFeature.type)) {
+        const count = this.features.filter((f) => f.props?.zoneId === selectedFeature.id).length;
+        const statusP = document.createElement('p');
+        statusP.className = 'zone-gen-status';
+        statusP.id = 'zone-gen-status';
+        statusP.textContent = t('zoneGenCount', { count });
+        card.appendChild(statusP);
+
+        const zoneBtnRow = document.createElement('div');
+        zoneBtnRow.className = 'prop-actions';
+
+        const regenBtn = document.createElement('button');
+        regenBtn.type = 'button';
+        regenBtn.id = 'btn-regen-zone';
+        regenBtn.className = 'prop-btn';
+        regenBtn.textContent = t('regenZoneBuildings');
+        regenBtn.addEventListener('click', () => this.regenerateZoneBuildings(selectedFeature));
+        zoneBtnRow.appendChild(regenBtn);
+
+        const clearZoneBtn = document.createElement('button');
+        clearZoneBtn.type = 'button';
+        clearZoneBtn.id = 'btn-clear-zone';
+        clearZoneBtn.className = 'prop-btn';
+        clearZoneBtn.textContent = t('clearZoneBuildings');
+        clearZoneBtn.addEventListener('click', () => this.clearZoneBuildings(selectedFeature));
+        zoneBtnRow.appendChild(clearZoneBtn);
+
+        card.appendChild(zoneBtnRow);
+      }
+
       if (selectedFeature.kind === 'building') {
         const cluster = findOverlappingBuildingCluster(selectedFeature, this.features);
         if (cluster.length >= 2) {
@@ -1425,6 +1461,116 @@ class VirtualMapApp {
 
     if (typeId === 'manual_contour') {
       addNumberRow(t('propContourElev'), 'elevation', -100, 3000, 10);
+    }
+
+    if (AUTO_BUILDING_ZONE_TYPES.has(typeId) || typeId === 'zone_urban' || typeId === 'zone_greenbelt') {
+      const colorRow = document.createElement('div');
+      colorRow.className = 'prop-row';
+      colorRow.innerHTML = `<label>${t('propZoneColor')}</label>`;
+      const seg = document.createElement('div');
+      seg.className = 'segmented-toggle';
+      const btnShow = document.createElement('button');
+      btnShow.type = 'button';
+      btnShow.className = `seg-btn ${!props.hideColor ? 'active' : ''}`;
+      btnShow.textContent = t('zoneColorShow');
+      const btnHide = document.createElement('button');
+      btnHide.type = 'button';
+      btnHide.className = `seg-btn ${props.hideColor ? 'active' : ''}`;
+      btnHide.textContent = t('zoneColorHide');
+      const pickHide = (hide) => {
+        btnShow.classList.toggle('active', !hide);
+        btnHide.classList.toggle('active', hide);
+        onChange('hideColor', hide);
+      };
+      btnShow.addEventListener('click', () => pickHide(false));
+      btnHide.addEventListener('click', () => pickHide(true));
+      seg.appendChild(btnShow);
+      seg.appendChild(btnHide);
+      colorRow.appendChild(seg);
+      form.appendChild(colorRow);
+    }
+
+    if (AUTO_BUILDING_ZONE_TYPES.has(typeId)) {
+      const densRow = document.createElement('div');
+      densRow.className = 'prop-row';
+      densRow.innerHTML = `<label>${t('propZoneDensity')}</label>`;
+      const dSeg = document.createElement('div');
+      dSeg.className = 'segmented-toggle cols-3';
+      const curDens = props.density || 'normal';
+      [
+        ['sparse', 'densitySparse'],
+        ['normal', 'densityNormal'],
+        ['dense', 'densityDense']
+      ].forEach(([val, k]) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = `seg-btn ${curDens === val ? 'active' : ''}`;
+        b.textContent = t(k);
+        b.addEventListener('click', () => {
+          dSeg.querySelectorAll('.seg-btn').forEach((btn) => btn.classList.remove('active'));
+          b.classList.add('active');
+          onChange('density', val);
+          if (selectedFeature) {
+            this.regenerateZoneBuildings(selectedFeature, { keepSeed: true, pushUndo: false });
+          }
+        });
+        dSeg.appendChild(b);
+      });
+      densRow.appendChild(dSeg);
+      form.appendChild(densRow);
+
+      const scaleRow = document.createElement('div');
+      scaleRow.className = 'prop-row';
+      scaleRow.innerHTML = `<label>${t('propZoneBldScale')}</label>`;
+      const scaleInp = document.createElement('input');
+      scaleInp.type = 'number';
+      scaleInp.dataset.propKey = 'buildingScale';
+      scaleInp.min = '0.5';
+      scaleInp.max = '2.0';
+      scaleInp.step = '0.1';
+      scaleInp.value = String(props.buildingScale ?? 1);
+      scaleInp.addEventListener('input', (e) => {
+        const val = Math.max(0.5, Math.min(2.0, Number(e.target.value) || 1));
+        onChange('buildingScale', val);
+        if (selectedFeature) {
+          this.regenerateZoneBuildings(selectedFeature, { keepSeed: true, pushUndo: false });
+        }
+      });
+      scaleRow.appendChild(scaleInp);
+      form.appendChild(scaleRow);
+
+      const globalBox = document.createElement('div');
+      globalBox.className = 'zone-type-color-grid';
+      globalBox.innerHTML = `<div class="zone-type-color-title">${t('propZoneTypeColors')}</div>`;
+      const chipList = document.createElement('div');
+      chipList.className = 'zone-type-color-list';
+      [
+        ['zone_apartment', '#c48b52', 'zoneColorApt'],
+        ['zone_housing', '#FFCC99', 'zoneColorHouse'],
+        ['zone_commercial', '#5357b5', 'zoneColorComm']
+      ].forEach(([zt, hex, lblKey]) => {
+        const lbl = document.createElement('label');
+        lbl.className = 'zone-color-chip';
+        const chk = document.createElement('input');
+        chk.type = 'checkbox';
+        chk.dataset.zoneColorType = zt;
+        chk.checked = !this.hiddenZoneColors[zt];
+        chk.addEventListener('change', (e) => {
+          this.hiddenZoneColors[zt] = !e.target.checked;
+          this.render();
+        });
+        const dot = document.createElement('span');
+        dot.className = 'zone-color-dot';
+        dot.style.background = hex;
+        const txt = document.createElement('span');
+        txt.textContent = t(lblKey);
+        lbl.appendChild(chk);
+        lbl.appendChild(dot);
+        lbl.appendChild(txt);
+        chipList.appendChild(lbl);
+      });
+      globalBox.appendChild(chipList);
+      form.appendChild(globalBox);
     }
 
     if (sym?.drawMode === 'line') {
@@ -3002,6 +3148,9 @@ class VirtualMapApp {
           props.endElev = Math.round(this.activeDraw.endSnap.elev);
         }
       }
+      if (AUTO_BUILDING_ZONE_TYPES.has(this.activeDraw.type)) {
+        props.genSeed = Math.floor(Math.random() * 1e9);
+      }
       const feat = {
         id: `f_${Date.now()}_${this.nextId++}`,
         kind: this.activeDraw.mode,
@@ -3010,6 +3159,9 @@ class VirtualMapApp {
         props
       };
       this.features.push(feat);
+      if (AUTO_BUILDING_ZONE_TYPES.has(feat.type)) {
+        this._applyZoneGeneration(feat);
+      }
       this._autoPlaceRiverBridges(feat);
       this._autoPlaceSpanBridges(feat);
       this.selectedId = feat.id;
@@ -3019,6 +3171,44 @@ class VirtualMapApp {
     }
     this.activeDraw = null;
     this.dom.drawHud.classList.add('hidden');
+    this.render();
+  }
+
+  _applyZoneGeneration(zoneFeature) {
+    if (!zoneFeature || !AUTO_BUILDING_ZONE_TYPES.has(zoneFeature.type)) return [];
+    this.features = this.features.filter((f) => f.props?.zoneId !== zoneFeature.id);
+    const created = generateBuildingsForZone(
+      zoneFeature,
+      this.terrain,
+      this.features,
+      () => `f_${Date.now()}_${this.nextId++}`
+    );
+    this.features.push(...created);
+    return created;
+  }
+
+  regenerateZoneBuildings(zoneFeature, { keepSeed = false, pushUndo = true } = {}) {
+    if (!zoneFeature || !AUTO_BUILDING_ZONE_TYPES.has(zoneFeature.type)) return;
+    if (pushUndo) this.pushHistory();
+    if (!zoneFeature.props) zoneFeature.props = {};
+    if (!keepSeed || !zoneFeature.props.genSeed) {
+      zoneFeature.props.genSeed = Math.floor(Math.random() * 1e9);
+    }
+    const created = this._applyZoneGeneration(zoneFeature);
+    const statusEl = document.getElementById('zone-gen-status');
+    if (statusEl) {
+      statusEl.textContent = t('zoneGenCount', { count: created.length });
+    } else {
+      this._updateDescriptionPanel();
+    }
+    this.render();
+  }
+
+  clearZoneBuildings(zoneFeature) {
+    if (!zoneFeature) return;
+    this.pushHistory();
+    this.features = this.features.filter((f) => f.props?.zoneId !== zoneFeature.id);
+    this._updateDescriptionPanel();
     this.render();
   }
 
@@ -3769,6 +3959,7 @@ class VirtualMapApp {
       gridRows: this.terrain.gridRows,
       heights: Array.from(this.terrain.heights),
       layers: { ...this.layers },
+      hiddenZoneColors: { ...this.hiddenZoneColors },
       features: this.features
     };
     const blob = new Blob([JSON.stringify(data)], { type: 'application/x-vrmap+json' });
@@ -3837,6 +4028,9 @@ class VirtualMapApp {
           const el = document.getElementById(`layer-${key}`);
           if (el) el.checked = !!this.layers[key];
         }
+      }
+      if (data.hiddenZoneColors && typeof data.hiddenZoneColors === 'object') {
+        Object.assign(this.hiddenZoneColors, data.hiddenZoneColors);
       }
 
       document.getElementById('select-contour-interval').value = String(this.terrain.contourInterval);
@@ -4036,6 +4230,7 @@ class VirtualMapApp {
         terrain: this.terrain,
         features: this.features,
         layers: this.layers,
+        hiddenZoneColors: this.hiddenZoneColors,
         selectedId: null,
         selectedIds: [],
         activeDraw: null,
@@ -4133,6 +4328,7 @@ class VirtualMapApp {
         terrain: this.terrain,
         features: this.features,
         layers: this.layers,
+        hiddenZoneColors: this.hiddenZoneColors,
         selectedId: this.selectedId,
         selectedIds: this.selectedIds,
         activeDraw: this.activeDraw,

@@ -989,6 +989,57 @@ input, select, textarea {
   box-shadow: 0 0 0 1px #ffffff inset;
 }
 
+.zone-type-color-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px;
+  background: #f4f7fc;
+  border: 1px solid #d5dfef;
+  border-radius: 6px;
+}
+
+.zone-type-color-title {
+  font-size: 11px;
+  font-weight: 700;
+  color: #364766;
+}
+
+.zone-type-color-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.zone-color-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #263652;
+  background: #ffffff;
+  border: 1px solid #c2cfe4;
+  border-radius: 5px;
+  padding: 3px 6px;
+  cursor: pointer;
+}
+
+.zone-color-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  border: 1px solid rgba(15, 23, 42, 0.25);
+  display: inline-block;
+}
+
+.zone-gen-status {
+  font-size: 11px;
+  font-weight: 600;
+  color: #2b5094;
+  margin: 0;
+}
+
 .prop-btn {
   flex: 1;
   padding: 4px 8px;
