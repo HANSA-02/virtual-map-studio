@@ -1,4 +1,4 @@
-import { t } from './i18n.js?v=3';
+import { t } from './i18n.js?v=5';
 
 /**
  * Korean Cartographic Symbol Catalog (우리나라 기호 · 공통 기호 · 세계 기호)
@@ -375,8 +375,8 @@ export const SYMBOL_CATALOG = [
     category: 'korea',
     origin: '우리나라 기호',
     drawMode: 'point',
-    defaultProps: { label: '하갈교', rotation: 0 },
-    description: '하천을 건너는 다리(교량)나 산악 도로의 고개를 표시합니다. 회전 각도를 도로 방향에 맞춰 조절할 수 있습니다.'
+    defaultProps: { label: '하갈교', rotation: 0, length: 22, width: 12 },
+    description: '하천이나 도로 교차 지점의 다리(교량)·고개를 표시합니다. 길이·폭·회전 핸들로 입체 교차로와 도로 폭에 자유롭게 맞출 수 있습니다.'
   },
   {
     id: 'sym_school',
@@ -1143,13 +1143,24 @@ export function drawPointSymbol(ctx, id, x, y, scale = 1, rotationDeg = 0, props
       break;
     }
     case 'sym_bridge': {
+      const hasCustomSize = props.length != null || props.width != null;
+      const hl = hasCustomSize ? Math.max(4, (Number(props.length) || 22) * 0.5) : 7.5;
+      const hw = hasCustomSize ? Math.max(2, (Number(props.width) || 12) * 0.5) : 3.8;
+      const fl = Math.min(5, Math.max(2, hl * 0.22));
+      const fh = Math.min(5, Math.max(1.8, hw * 0.42));
       ctx.strokeStyle = strokeColor;
-      ctx.lineWidth = 1.8;
+      ctx.lineWidth = hasCustomSize ? 1.8 : 1.7;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
       ctx.beginPath();
-      ctx.moveTo(-7, -3.5);
-      ctx.quadraticCurveTo(0, -1.5, 7, -3.5);
-      ctx.moveTo(-7, 3.5);
-      ctx.quadraticCurveTo(0, 1.5, 7, 3.5);
+      ctx.moveTo(-hl, -(hw + fh));
+      ctx.lineTo(-hl + fl, -hw);
+      ctx.lineTo(hl - fl, -hw);
+      ctx.lineTo(hl, -(hw + fh));
+      ctx.moveTo(-hl, hw + fh);
+      ctx.lineTo(-hl + fl, hw);
+      ctx.lineTo(hl - fl, hw);
+      ctx.lineTo(hl, hw + fh);
       ctx.stroke();
       break;
     }

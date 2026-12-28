@@ -1,8 +1,8 @@
-import { CATEGORIES, SYMBOL_CATALOG, SYMBOL_MAP, SUBWAY_COLORS, UNOPENED_ELIGIBLE_TYPES, drawSymbolThumbnail } from './catalog.js?v=3';
+import { CATEGORIES, SYMBOL_CATALOG, SYMBOL_MAP, SUBWAY_COLORS, UNOPENED_ELIGIBLE_TYPES, drawSymbolThumbnail } from './catalog.js?v=5';
 import { TerrainEngine } from './terrain.js?v=3';
-import { renderMapScene, computeScaleBarInfo, flattenCurvePoints, getBuildingRotateHandle } from './renderer.js?v=3';
+import { renderMapScene, computeScaleBarInfo, flattenCurvePoints, getBuildingRotateHandle, getBridgeHalfSize, getBridgeResizeHandle } from './renderer.js?v=6';
 import { buildSampleMap } from './sampleMap.js?v=3';
-import { getLang, setLang, t, getSymbolText } from './i18n.js?v=3';
+import { getLang, setLang, t, getSymbolText } from './i18n.js?v=5';
 import { BUILDING_SHAPES, findOverlappingBuildingCluster, mergeBuildings, isPointInBuilding } from './buildingGeometry.js?v=3';
 import {
   detectExternalFileKind,
@@ -116,6 +116,7 @@ class VirtualMapApp {
       hudStatusGroup: document.getElementById('hud-status-group'),
       btnHudOpened: document.getElementById('btn-hud-opened'),
       btnHudUnopened: document.getElementById('btn-hud-unopened'),
+      btnHudTunnel: document.getElementById('btn-hud-tunnel'),
       scaleRatioText: document.getElementById('scale-ratio-text'),
       scaleSegments: document.getElementById('scale-segments'),
       scaleLabels: document.getElementById('scale-labels'),
@@ -341,6 +342,10 @@ class VirtualMapApp {
     this.dom.btnHudStraight.addEventListener('click', () => this._setDrawSmoothMode(false));
     this.dom.btnHudOpened.addEventListener('click', () => this._setDrawUnopenedMode(false));
     this.dom.btnHudUnopened.addEventListener('click', () => this._setDrawUnopenedMode(true));
+    this.dom.btnHudTunnel.addEventListener('click', () => {
+      const next = this.activeDraw ? !this.activeDraw.tunnel : !this.draftProps.tunnel;
+      this._setDrawTunnelMode(next);
+    });
 
     // Canvas Mouse / Wheel / Keyboard Events
     const canvas = this.dom.canvas;
@@ -606,9 +611,19 @@ class VirtualMapApp {
         contRow.appendChild(contStartBtn);
         contRow.appendChild(contEndBtn);
         card.appendChild(form);
+        if (UNOPENED_ELIGIBLE_TYPES.has(selectedFeature.type)) {
+          card.appendChild(this._buildZOrderControl(selectedFeature));
+        }
         card.appendChild(contRow);
       } else {
         card.appendChild(form);
+      }
+
+      if (selectedFeature.type === 'sym_bridge') {
+        const tip = document.createElement('p');
+        tip.className = 'desc-text';
+        tip.textContent = t('bridgeHandleTip');
+        card.appendChild(tip);
       }
 
       if (selectedFeature.kind === 'building') {
@@ -1051,7 +1066,31 @@ class VirtualMapApp {
       addNumberRow(t('propRotation'), 'rotation', -180, 180, 5);
     }
 
-    if (typeId === 'sym_bridge' || typeId === 'sym_dam') {
+    if (typeId === 'sym_bridge') {
+      const bridgeProps = {
+        ...props,
+        length: props.length ?? 22,
+        width: props.width ?? 12
+      };
+      const addBridgeNum = (label, key, min, max, step = 1) => {
+        const row = document.createElement('div');
+        row.className = 'prop-row';
+        row.innerHTML = `<label>${label}</label>`;
+        const inp = document.createElement('input');
+        inp.type = 'number';
+        inp.dataset.propKey = key;
+        inp.min = String(min);
+        inp.max = String(max);
+        inp.step = String(step);
+        inp.value = String(bridgeProps[key]);
+        inp.addEventListener('input', (e) => onChange(key, Math.max(min, Number(e.target.value) || min)));
+        row.appendChild(inp);
+        form.appendChild(row);
+      };
+      addBridgeNum(t('propBridgeLength'), 'length', 8, 200, 2);
+      addBridgeNum(t('propBridgeWidth'), 'width', 4, 100, 1);
+      addNumberRow(t('propRotation'), 'rotation', -180, 180, 5);
+    } else if (typeId === 'sym_dam') {
       addNumberRow(t('propRotation'), 'rotation', -180, 180, 5);
     }
 
@@ -1110,6 +1149,13 @@ class VirtualMapApp {
           t('statusUnopened'),
           !props.unopened,
           (pickOpened) => onChange('unopened', !pickOpened)
+        );
+        addSegmentedToggle(
+          t('propTunnel'),
+          t('tunnelSurface'),
+          t('tunnelBore'),
+          !props.tunnel,
+          (pickSurface) => onChange('tunnel', !pickSurface)
         );
       }
     }
@@ -1345,15 +1391,29 @@ class VirtualMapApp {
 
     if (e.button !== 0) return;
 
-    // Allow grabbing the visible rotation handle of a selected building directly (even right after drawing it)
-    if ((this.activeTool === 'select' || this.activeTool === 'building') && this.selectedId) {
+    // Allow grabbing rotation / resize handles of selected object directly
+    if (this.selectedId) {
       const sel = this.features.find((f) => f.id === this.selectedId);
-      if (sel && sel.kind === 'building') {
-        const handle = getBuildingRotateHandle(sel, this.zoom);
-        if (Math.hypot(handle.x - wpt.x, handle.y - wpt.y) <= 11 / this.zoom) {
-          this.pushHistory();
-          this.dragState = { type: 'rotate', feature: sel };
-          return;
+      const canHandle =
+        this.activeTool === 'select' ||
+        this.activeTool === sel?.type ||
+        (this.activeTool === 'building' && sel?.kind === 'building');
+      if (sel && canHandle) {
+        if (sel.type === 'sym_bridge') {
+          const rHandle = getBridgeResizeHandle(sel, this.zoom);
+          if (Math.hypot(rHandle.x - wpt.x, rHandle.y - wpt.y) <= 11 / this.zoom) {
+            this.pushHistory();
+            this.dragState = { type: 'resize-bridge', feature: sel };
+            return;
+          }
+        }
+        if (sel.kind === 'building' || sel.kind === 'label' || sel.type === 'sym_bridge' || sel.type === 'sym_dam') {
+          const handle = getBuildingRotateHandle(sel, this.zoom);
+          if (Math.hypot(handle.x - wpt.x, handle.y - wpt.y) <= 11 / this.zoom) {
+            this.pushHistory();
+            this.dragState = { type: 'rotate', feature: sel };
+            return;
+          }
         }
       }
     }
@@ -1392,15 +1452,6 @@ class VirtualMapApp {
     if (this.activeTool === 'select') {
       if (this.selectedId) {
         const sel = this.features.find((f) => f.id === this.selectedId);
-        // Check building rotation handle first
-        if (sel && sel.kind === 'building') {
-          const handle = getBuildingRotateHandle(sel, this.zoom);
-          if (Math.hypot(handle.x - wpt.x, handle.y - wpt.y) <= 11 / this.zoom) {
-            this.pushHistory();
-            this.dragState = { type: 'rotate', feature: sel };
-            return;
-          }
-        }
         // Check vertex handle of currently selected line/polygon
         if (sel && sel.points) {
           const hitR = 9 / this.zoom;
@@ -1512,25 +1563,36 @@ class VirtualMapApp {
 
     if (sym.drawMode === 'line' || sym.drawMode === 'polygon') {
       if (!this.activeDraw) {
+        const smooth = sym.drawMode === 'line' ? this.draftProps.smooth !== false : false;
+        const unopened = sym.drawMode === 'line' && UNOPENED_ELIGIBLE_TYPES.has(sym.id) ? !!this.draftProps.unopened : false;
+        const tunnel = sym.drawMode === 'line' && UNOPENED_ELIGIBLE_TYPES.has(sym.id) ? !!this.draftProps.tunnel : false;
+
         // Check if clicking on an existing road/line endpoint to continue drawing seamlessly
+        let startPt = wpt;
         if (sym.drawMode === 'line') {
           const ep = this._findLineEndpointSnap(wpt, sym.id);
           if (ep) {
-            this.continueLineFeature(ep.feature, ep.atStart);
-            return;
+            const sameStatus =
+              !!ep.feature.props?.tunnel === tunnel && !!ep.feature.props?.unopened === unopened;
+            if (sameStatus) {
+              this.continueLineFeature(ep.feature, ep.atStart);
+              return;
+            }
+            // Start a flush-connected new segment (e.g. surface road -> tunnel or vice versa)
+            startPt = { x: ep.x, y: ep.y };
           }
         }
-        const smooth = sym.drawMode === 'line' ? this.draftProps.smooth !== false : false;
-        const unopened = sym.drawMode === 'line' && UNOPENED_ELIGIBLE_TYPES.has(sym.id) ? !!this.draftProps.unopened : false;
+
         this.activeDraw = {
           mode: sym.drawMode,
           type: sym.id,
           smooth,
           unopened,
-          points: [wpt]
+          tunnel,
+          points: [startPt]
         };
         const symName = getSymbolText(sym).name;
-        this._showDrawHud(symName, sym.drawMode, smooth, sym.id, unopened);
+        this._showDrawHud(symName, sym.drawMode, smooth, sym.id, unopened, tunnel);
       } else {
         const last = this.activeDraw.points[this.activeDraw.points.length - 1];
         if (Math.hypot(last.x - wpt.x, last.y - wpt.y) > 4 / this.zoom) {
@@ -1604,6 +1666,16 @@ class VirtualMapApp {
         if (!f.props) f.props = {};
         f.props.rotation = deg;
         this._syncRotationInput(deg);
+      } else if (this.dragState.type === 'resize-bridge') {
+        const dx = wpt.x - f.x;
+        const dy = wpt.y - f.y;
+        const rad = ((Number(f.props?.rotation) || 0) * Math.PI) / 180;
+        const lx = Math.abs(dx * Math.cos(rad) + dy * Math.sin(rad));
+        const ly = Math.abs(-dx * Math.sin(rad) + dy * Math.cos(rad));
+        if (!f.props) f.props = {};
+        f.props.length = Math.max(8, Math.min(200, Math.round(lx * 2)));
+        f.props.width = Math.max(4, Math.min(100, Math.round((ly - 3) * 2)));
+        this._syncBridgeSizeInputs(f.props.length, f.props.width);
       } else if (this.dragState.type === 'vertex') {
         f.points[this.dragState.index] = { x: wpt.x, y: wpt.y };
       } else if (this.dragState.type === 'move-group') {
@@ -1807,7 +1879,70 @@ class VirtualMapApp {
     if (inp) inp.value = String(val);
   }
 
-  _showDrawHud(name, mode, smooth, typeId = '', unopened = false) {
+  _syncBridgeSizeInputs(lenVal, widVal) {
+    const lenInp = this.dom.descBody.querySelector('input[data-prop-key="length"]');
+    const widInp = this.dom.descBody.querySelector('input[data-prop-key="width"]');
+    if (lenInp) lenInp.value = String(lenVal);
+    if (widInp) widInp.value = String(widVal);
+  }
+
+  _buildZOrderControl(feature) {
+    const wrap = document.createElement('div');
+    wrap.className = 'zorder-group';
+
+    const curZ = () => Number(feature.props?.zLevel) || 0;
+    const formatZ = (z) => (z === 0 ? t('zLayerBase') : t('zLayerValue', { val: z > 0 ? `+${z}` : z }));
+
+    const header = document.createElement('div');
+    header.className = 'zorder-header';
+    const lbl = document.createElement('span');
+    lbl.textContent = t('propZOrder');
+    const badge = document.createElement('span');
+    badge.className = 'zorder-badge';
+    badge.textContent = formatZ(curZ());
+    header.appendChild(lbl);
+    header.appendChild(badge);
+    wrap.appendChild(header);
+
+    const btns = document.createElement('div');
+    btns.className = 'zorder-btns';
+
+    const applyZ = (computeNext) => {
+      const nextZ = computeNext(curZ());
+      if (nextZ === curZ()) return;
+      this.pushHistory();
+      if (!feature.props) feature.props = {};
+      feature.props.zLevel = nextZ;
+      badge.textContent = formatZ(nextZ);
+      this.render();
+    };
+
+    const getOtherZLevels = () =>
+      this.features
+        .filter((f) => f.id !== feature.id && f.kind === 'line' && UNOPENED_ELIGIBLE_TYPES.has(f.type))
+        .map((f) => Number(f.props?.zLevel) || 0);
+
+    const specs = [
+      ['zToTop', (cur) => Math.max(cur + 1, ...getOtherZLevels().map((z) => z + 1))],
+      ['zUp', (cur) => cur + 1],
+      ['zDown', (cur) => cur - 1],
+      ['zToBottom', (cur) => Math.min(cur - 1, ...getOtherZLevels().map((z) => z - 1))]
+    ];
+
+    for (const [key, fn] of specs) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'prop-btn';
+      b.textContent = t(key);
+      b.addEventListener('click', () => applyZ(fn));
+      btns.appendChild(b);
+    }
+
+    wrap.appendChild(btns);
+    return wrap;
+  }
+
+  _showDrawHud(name, mode, smooth, typeId = '', unopened = false, tunnel = false) {
     this.dom.drawHud.classList.remove('hidden');
     if (mode === 'line') {
       this.dom.hudModeGroup.classList.remove('hidden');
@@ -1817,6 +1952,7 @@ class VirtualMapApp {
         this.dom.hudStatusGroup.classList.remove('hidden');
         this.dom.btnHudOpened.classList.toggle('active', !unopened);
         this.dom.btnHudUnopened.classList.toggle('active', unopened);
+        this.dom.btnHudTunnel.classList.toggle('tunnel-active', tunnel);
       } else {
         this.dom.hudStatusGroup.classList.add('hidden');
       }
@@ -1850,6 +1986,16 @@ class VirtualMapApp {
     this._updateDescriptionPanel();
   }
 
+  _setDrawTunnelMode(tunnel) {
+    this.draftProps.tunnel = tunnel;
+    if (this.activeDraw && this.activeDraw.mode === 'line') {
+      this.activeDraw.tunnel = tunnel;
+      this.dom.btnHudTunnel.classList.toggle('tunnel-active', tunnel);
+      this.render();
+    }
+    this._updateDescriptionPanel();
+  }
+
   continueLineFeature(feature, atStart = false) {
     if (!feature || !feature.points || feature.points.length < 2) return;
     const sym = SYMBOL_MAP[feature.type];
@@ -1861,18 +2007,20 @@ class VirtualMapApp {
     const anchor = atStart ? feature.points[0] : feature.points[feature.points.length - 1];
     const smooth = feature.props?.smooth !== false;
     const unopened = !!feature.props?.unopened;
+    const tunnel = !!feature.props?.tunnel;
     this.activeDraw = {
       mode: 'line',
       type: feature.type,
       smooth,
       unopened,
+      tunnel,
       continuingFeature: feature,
       atStart,
       points: [{ x: anchor.x, y: anchor.y }]
     };
     this.hoverEndpointSnap = null;
     const symName = sym ? getSymbolText(sym).name : feature.type;
-    this._showDrawHud(`${symName} (${t('continueVerb')})`, 'line', smooth, feature.type, unopened);
+    this._showDrawHud(`${symName} (${t('continueVerb')})`, 'line', smooth, feature.type, unopened, tunnel);
     this.render();
   }
 
@@ -1903,9 +2051,12 @@ class VirtualMapApp {
     if (!this.activeDraw) return;
     if (this.activeDraw.continuingFeature) {
       const added = this.activeDraw.points.slice(1).map((p) => ({ x: Math.round(p.x), y: Math.round(p.y) }));
-      if (added.length > 0) {
+      const f = this.activeDraw.continuingFeature;
+      const splitSegment =
+        UNOPENED_ELIGIBLE_TYPES.has(f.type) &&
+        (!!this.activeDraw.tunnel !== !!f.props?.tunnel || !!this.activeDraw.unopened !== !!f.props?.unopened);
+      if (added.length > 0 && !splitSegment) {
         this.pushHistory();
-        const f = this.activeDraw.continuingFeature;
         if (this.activeDraw.atStart) {
           f.points = [...added.reverse(), ...f.points];
         } else {
@@ -1915,9 +2066,30 @@ class VirtualMapApp {
         f.props.smooth = this.activeDraw.smooth;
         if (UNOPENED_ELIGIBLE_TYPES.has(f.type)) {
           f.props.unopened = !!this.activeDraw.unopened;
+          f.props.tunnel = !!this.activeDraw.tunnel;
         }
         this.selectedId = f.id;
         this.selectedIds = [f.id];
+        this._updateDescriptionPanel();
+      } else if (added.length > 0 && splitSegment) {
+        this.pushHistory();
+        const anchor = this.activeDraw.points[0];
+        const props = {
+          ...this.draftProps,
+          smooth: this.activeDraw.smooth,
+          unopened: !!this.activeDraw.unopened,
+          tunnel: !!this.activeDraw.tunnel
+        };
+        const feat = {
+          id: `f_${Date.now()}_${this.nextId++}`,
+          kind: 'line',
+          type: this.activeDraw.type,
+          points: [{ x: Math.round(anchor.x), y: Math.round(anchor.y) }, ...added],
+          props
+        };
+        this.features.push(feat);
+        this.selectedId = feat.id;
+        this.selectedIds = [feat.id];
         this._updateDescriptionPanel();
       }
       this.activeDraw = null;
@@ -1932,6 +2104,7 @@ class VirtualMapApp {
       const props = { ...this.draftProps, smooth: this.activeDraw.smooth };
       if (UNOPENED_ELIGIBLE_TYPES.has(this.activeDraw.type)) {
         props.unopened = !!this.activeDraw.unopened;
+        props.tunnel = !!this.activeDraw.tunnel;
       }
       const feat = {
         id: `f_${Date.now()}_${this.nextId++}`,
@@ -2077,11 +2250,21 @@ class VirtualMapApp {
 
   _hitTestFeature(wx, wy) {
     const tol = 12 / this.zoom;
-    // Check top-most first: labels -> points -> buildings -> lines -> polygons
+    // Check top-most first: labels -> points -> buildings -> lines (highest zLevel first) -> polygons
     for (let i = this.features.length - 1; i >= 0; i--) {
       const f = this.features[i];
       if (f.kind === 'label' || f.kind === 'point') {
-        if (Math.hypot(f.x - wx, f.y - wy) <= tol + 10) return f;
+        if (f.type === 'sym_bridge') {
+          const { hl, hw } = getBridgeHalfSize(f);
+          const dx = wx - f.x;
+          const dy = wy - f.y;
+          const rad = ((Number(f.props?.rotation) || 0) * Math.PI) / 180;
+          const lx = dx * Math.cos(rad) + dy * Math.sin(rad);
+          const ly = -dx * Math.sin(rad) + dy * Math.cos(rad);
+          if (Math.abs(lx) <= Math.max(12, hl + tol) && Math.abs(ly) <= Math.max(10, hw + tol)) return f;
+        } else if (Math.hypot(f.x - wx, f.y - wy) <= tol + 10) {
+          return f;
+        }
       }
     }
     for (let i = this.features.length - 1; i >= 0; i--) {
@@ -2090,15 +2273,29 @@ class VirtualMapApp {
         return f;
       }
     }
+    let bestLine = null;
+    let bestLineRank = -Infinity;
     for (let i = this.features.length - 1; i >= 0; i--) {
       const f = this.features[i];
       if (f.kind === 'line' && f.points) {
         const pts = flattenCurvePoints(f.points, f.props?.smooth !== false);
+        let hits = false;
         for (let k = 0; k < pts.length - 1; k++) {
-          if (pointToSegmentDist(wx, wy, pts[k], pts[k + 1]) <= tol + 4) return f;
+          if (pointToSegmentDist(wx, wy, pts[k], pts[k + 1]) <= tol + 4) {
+            hits = true;
+            break;
+          }
+        }
+        if (hits) {
+          const rank = f.props?.tunnel ? -1000 : (Number(f.props?.zLevel) || 0);
+          if (rank > bestLineRank) {
+            bestLineRank = rank;
+            bestLine = f;
+          }
         }
       }
     }
+    if (bestLine) return bestLine;
     for (let i = this.features.length - 1; i >= 0; i--) {
       const f = this.features[i];
       if (f.kind === 'polygon' && f.points && pointInPolygon(wx, wy, f.points)) return f;

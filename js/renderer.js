@@ -4,9 +4,9 @@
  * dynamic water/coastlines, buildings, zones, boundaries, symbols, and halo typography.
  */
 
-import { drawPointSymbol } from './catalog.js?v=3';
-import { t } from './i18n.js?v=3';
-import { traceLocalBuildingPath } from './buildingGeometry.js?v=3';
+import { drawPointSymbol } from './catalog.js?v=5';
+import { t } from './i18n.js?v=5';
+import { traceLocalBuildingPath } from './buildingGeometry.js?v=5';
 
 const ROAD_HIERARCHY = {
   road_major: 1,
@@ -219,6 +219,11 @@ export function renderMapScene(ctx, state, viewportInfo) {
     }
   }
 
+  // 3.5 Underground Tunnels (터널 - 등고선과 지상 도로 아래에 점선·갱구로 표현)
+  if (layers.roads) {
+    drawAllTunnels(ctx, features);
+  }
+
   // 4. Topographic Contour Lines (등고선)
   if (layers.contours) {
     drawTerrainContours(ctx, terrain.contours);
@@ -248,18 +253,12 @@ export function renderMapScene(ctx, state, viewportInfo) {
     }
   }
 
-  // 7. Multi-Pass Roads & Bridges (도로 - 계층별 외곽선 먼저, 내부 채움 나중에)
+  // 7. Layered Multi-Pass Roads, Railways & Overpasses (층위별 도로·철도 - 동일 층위 합류, 상위 층위 입체 교차)
   if (layers.roads) {
-    drawAllRoads(ctx, features);
+    drawSurfaceTransportation(ctx, features);
     for (const f of features) {
       if (f.type === 'levee' || f.type === 'wall' || f.type === 'route_air' || f.type === 'route_sea' || f.type === 'pipe_oil' || f.type === 'pipe_gas') {
         drawSpecialLine(ctx, f);
-      }
-    }
-    // Railways & Subways
-    for (const f of features) {
-      if (f.type && f.type.startsWith('rail_')) {
-        drawRailway(ctx, f);
       }
     }
   }
@@ -765,74 +764,203 @@ function drawBuildingFeature(ctx, f) {
   }
 }
 
-function drawAllRoads(ctx, features) {
-  const allRoads = features
-    .filter((f) => f.kind === 'line' && ROAD_STYLES[f.type])
-    .sort((a, b) => (ROAD_HIERARCHY[a.type] || 0) - (ROAD_HIERARCHY[b.type] || 0));
+function buildOffsetPolylines(pts, offset) {
+  const left = [];
+  const right = [];
+  const n = pts.length;
+  for (let i = 0; i < n; i++) {
+    const prev = pts[Math.max(0, i - 1)];
+    const next = pts[Math.min(n - 1, i + 1)];
+    let dx = next.x - prev.x;
+    let dy = next.y - prev.y;
+    const len = Math.hypot(dx, dy) || 1;
+    dx /= len;
+    dy /= len;
+    const nx = -dy * offset;
+    const ny = dx * offset;
+    left.push({ x: pts[i].x + nx, y: pts[i].y + ny });
+    right.push({ x: pts[i].x - nx, y: pts[i].y - ny });
+  }
+  return { left, right };
+}
 
-  if (allRoads.length === 0) return;
+function traceDensePoints(ctx, pts) {
+  if (!pts || pts.length < 2) return;
+  ctx.beginPath();
+  ctx.moveTo(pts[0].x, pts[0].y);
+  for (let i = 1; i < pts.length; i++) {
+    ctx.lineTo(pts[i].x, pts[i].y);
+  }
+}
 
-  const drawRoadPassGroup = (roads, isUnopened) => {
-    if (roads.length === 0) return;
+function drawTunnelPortal(ctx, x, y, outwardAngle, halfSpan, strokeColor) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(outwardAngle);
+  ctx.strokeStyle = strokeColor;
+  ctx.lineWidth = 1.9;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.setLineDash([]);
+  const flare = Math.min(4.5, Math.max(2.5, halfSpan * 0.55));
+  ctx.beginPath();
+  ctx.moveTo(flare, -(halfSpan + 2.6));
+  ctx.lineTo(0, -halfSpan);
+  ctx.quadraticCurveTo(-2.2, 0, 0, halfSpan);
+  ctx.lineTo(flare, halfSpan + 2.6);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawAllTunnels(ctx, features) {
+  const tunnels = features.filter(
+    (f) => f.kind === 'line' && f.props?.tunnel && f.points?.length >= 2 && (ROAD_STYLES[f.type] || f.type?.startsWith('rail_'))
+  );
+  if (tunnels.length === 0) return;
+
+  for (const f of tunnels) {
+    const smooth = f.props?.smooth !== false;
+    const dense = flattenCurvePoints(f.points, smooth, 14);
+    if (dense.length < 2) continue;
+
+    const st = ROAD_STYLES[f.type];
+    const isUnopened = !!f.props?.unopened;
+    const halfW = st ? st.outerW * 0.46 : f.type === 'rail_single' ? 2.4 : 2.8;
+    const { left, right } = buildOffsetPolylines(dense, halfW);
+
     ctx.save();
     ctx.lineJoin = 'round';
-    ctx.lineCap = isUnopened ? 'butt' : 'round';
-    ctx.setLineDash(isUnopened ? [12, 8] : []);
-    if (isUnopened) ctx.globalAlpha = 0.85;
+    ctx.lineCap = 'butt';
+    if (isUnopened) ctx.globalAlpha = 0.72;
 
-    // Pass 1: Outer Casings
-    for (const r of roads) {
-      const st = ROAD_STYLES[r.type];
-      ctx.strokeStyle = st.outer;
-      ctx.lineWidth = st.outerW;
-      tracePolyline(ctx, r.points, r.props?.smooth !== false, false);
+    // Subtle paper veil under bore so contours drawn afterwards pop clearly
+    ctx.strokeStyle = 'rgba(252, 252, 247, 0.48)';
+    ctx.lineWidth = halfW * 1.9;
+    traceDensePoints(ctx, dense);
+    ctx.stroke();
+
+    // Parallel dashed tunnel casing walls
+    const wallColor = st ? '#334155' : f.type === 'rail_subway' ? (f.props?.color || '#9333ea') : f.type === 'rail_hsr' ? '#1d4ed8' : '#1f2937';
+    ctx.strokeStyle = wallColor;
+    ctx.lineWidth = st ? Math.max(1.05, (st.outerW - st.innerW) * 0.42) : 1.1;
+    ctx.setLineDash([6, 4.5]);
+    traceDensePoints(ctx, left);
+    ctx.stroke();
+    traceDensePoints(ctx, right);
+    ctx.stroke();
+
+    // Expressway or rail centerline dashes
+    if (f.type === 'road_expressway' || !st) {
+      ctx.strokeStyle = st ? '#64748b' : wallColor;
+      ctx.lineWidth = st ? 1.0 : 1.4;
+      ctx.setLineDash(st ? [6, 4.5] : [4, 5]);
+      traceDensePoints(ctx, dense);
       ctx.stroke();
     }
 
-    // Pass 2: Inner Road Cores
-    for (const r of roads) {
-      const st = ROAD_STYLES[r.type];
-      ctx.strokeStyle = isUnopened ? '#fcfcf7' : st.inner;
-      ctx.lineWidth = st.innerW;
-      tracePolyline(ctx, r.points, r.props?.smooth !== false, false);
-      ctx.stroke();
-    }
+    // Tunnel portals facing outward toward the surface approaches
+    const p0 = dense[0];
+    const p1 = dense[1];
+    const pn = dense[dense.length - 1];
+    const pPrev = dense[dense.length - 2];
+    const startOutAngle = Math.atan2(p0.y - p1.y, p0.x - p1.x);
+    const endOutAngle = Math.atan2(pn.y - pPrev.y, pn.x - pPrev.x);
+    drawTunnelPortal(ctx, p0.x, p0.y, startOutAngle, halfW, '#1e293b');
+    drawTunnelPortal(ctx, pn.x, pn.y, endOutAngle, halfW, '#1e293b');
 
-    // Pass 3: Expressway Center Line
-    for (const r of roads) {
-      const st = ROAD_STYLES[r.type];
-      if (!st.center) continue;
-      ctx.strokeStyle = st.center;
-      ctx.lineWidth = st.centerW;
-      tracePolyline(ctx, r.points, r.props?.smooth !== false, false);
-      ctx.stroke();
+    if (f.props?.routeNo && st) {
+      const mid = getPolylineMidpoint(f.points);
+      drawRouteShield(ctx, f.type, String(f.props.routeNo), mid.x, mid.y);
+    }
+    if (f.props?.label) {
+      const mid = getPolylineMidpoint(dense);
+      drawHaloText(ctx, f.props.label, mid.x, mid.y - (halfW + 9), '#1e293b', 11.5, '700');
     }
 
     ctx.restore();
-  };
+  }
+}
 
-  const unopenedRoads = allRoads.filter((r) => !!r.props?.unopened);
-  const openedRoads = allRoads.filter((r) => !r.props?.unopened);
-
-  drawRoadPassGroup(unopenedRoads, true);
-  drawRoadPassGroup(openedRoads, false);
-
-  // Pass 4: Road Route Shields (e.g., 315, 317, 1) & Road Names
+function drawRoadPassGroup(ctx, roads, isUnopened) {
+  if (roads.length === 0) return;
   ctx.save();
-  for (const r of allRoads) {
-    const routeNo = r.props?.routeNo;
-    const label = r.props?.label;
-    if (routeNo) {
-      const mid = getPolylineMidpoint(r.points);
-      drawRouteShield(ctx, r.type, String(routeNo), mid.x, mid.y);
+  ctx.lineJoin = 'round';
+  ctx.lineCap = isUnopened ? 'butt' : 'round';
+  ctx.setLineDash(isUnopened ? [12, 8] : []);
+  if (isUnopened) ctx.globalAlpha = 0.85;
+
+  // Pass 1: Outer Casings
+  for (const r of roads) {
+    const st = ROAD_STYLES[r.type];
+    ctx.strokeStyle = st.outer;
+    ctx.lineWidth = st.outerW;
+    tracePolyline(ctx, r.points, r.props?.smooth !== false, false);
+    ctx.stroke();
+  }
+
+  // Pass 2: Inner Road Cores
+  for (const r of roads) {
+    const st = ROAD_STYLES[r.type];
+    ctx.strokeStyle = isUnopened ? '#fcfcf7' : st.inner;
+    ctx.lineWidth = st.innerW;
+    tracePolyline(ctx, r.points, r.props?.smooth !== false, false);
+    ctx.stroke();
+  }
+
+  // Pass 3: Expressway Center Line
+  for (const r of roads) {
+    const st = ROAD_STYLES[r.type];
+    if (!st.center) continue;
+    ctx.strokeStyle = st.center;
+    ctx.lineWidth = st.centerW;
+    tracePolyline(ctx, r.points, r.props?.smooth !== false, false);
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
+function drawSurfaceTransportation(ctx, features) {
+  const surfaceLines = features.filter(
+    (f) => f.kind === 'line' && !f.props?.tunnel && f.points?.length >= 2 && (ROAD_STYLES[f.type] || f.type?.startsWith('rail_'))
+  );
+  if (surfaceLines.length === 0) return;
+
+  const zLevels = [...new Set(surfaceLines.map((f) => Number(f.props?.zLevel) || 0))].sort((a, b) => a - b);
+
+  for (const z of zLevels) {
+    const inLevel = surfaceLines.filter((f) => (Number(f.props?.zLevel) || 0) === z);
+    const roads = inLevel
+      .filter((f) => ROAD_STYLES[f.type])
+      .sort((a, b) => (ROAD_HIERARCHY[a.type] || 0) - (ROAD_HIERARCHY[b.type] || 0));
+
+    if (roads.length > 0) {
+      drawRoadPassGroup(ctx, roads.filter((r) => !!r.props?.unopened), true);
+      drawRoadPassGroup(ctx, roads.filter((r) => !r.props?.unopened), false);
+
+      ctx.save();
+      for (const r of roads) {
+        const routeNo = r.props?.routeNo;
+        const label = r.props?.label;
+        if (routeNo) {
+          const mid = getPolylineMidpoint(r.points);
+          drawRouteShield(ctx, r.type, String(routeNo), mid.x, mid.y);
+        }
+        if (label) {
+          const idx = Math.floor(r.points.length * 0.35);
+          const pt = r.points[Math.min(r.points.length - 1, idx)];
+          drawHaloText(ctx, label, pt.x, pt.y - 12, '#334155', 11, '600');
+        }
+      }
+      ctx.restore();
     }
-    if (label) {
-      const idx = Math.floor(r.points.length * 0.35);
-      const pt = r.points[Math.min(r.points.length - 1, idx)];
-      drawHaloText(ctx, label, pt.x, pt.y - 12, '#334155', 11, '600');
+
+    for (const f of inLevel) {
+      if (f.type && f.type.startsWith('rail_')) {
+        drawRailway(ctx, f);
+      }
     }
   }
-  ctx.restore();
 }
 
 function drawRouteShield(ctx, roadType, code, x, y) {
@@ -1133,7 +1261,8 @@ function drawBoundary(ctx, f) {
 
 function drawPointFeature(ctx, f) {
   ctx.save();
-  const scale = Number(f.props?.scale) || 1.15;
+  const isCustomBridge = f.type === 'sym_bridge' && (f.props?.length != null || f.props?.width != null);
+  const scale = isCustomBridge ? 1 : (Number(f.props?.scale) || 1.15);
   const rot = Number(f.props?.rotation) || 0;
   drawPointSymbol(ctx, f.type, f.x, f.y, scale, rot, f.props || {});
 
@@ -1141,7 +1270,13 @@ function drawPointFeature(ctx, f) {
     const isElev = f.type === 'sym_spot_elev' || f.type === 'sym_triangulation';
     const color = f.type === 'sym_spot_elev' ? '#dc2626' : '#111827';
     const offsetX = isElev ? 10 : 0;
-    const offsetY = isElev ? 1 : f.type === 'sym_station' ? 14 : 15;
+    const offsetY = isElev
+      ? 1
+      : f.type === 'sym_station'
+      ? 14
+      : f.type === 'sym_bridge'
+      ? Math.max(15, (Number(f.props?.width) || 12) * 0.5 + 10)
+      : 15;
     const align = isElev ? 'left' : 'center';
     const weight = f.type === 'sym_station' ? '700' : '600';
     drawHaloText(ctx, f.props.label, f.x + offsetX, f.y + offsetY, color, isElev ? 11 : 11.5, weight, align);
@@ -1190,14 +1325,67 @@ function drawHaloText(ctx, text, x, y, color = '#111827', size = 12, weight = '6
   ctx.restore();
 }
 
+export function getBridgeHalfSize(f) {
+  const hasCustom = f?.props?.length != null || f?.props?.width != null;
+  if (!hasCustom) {
+    const sc = Number(f?.props?.scale) || 1.15;
+    return { hl: 8.5 * sc, hw: 5.5 * sc };
+  }
+  return {
+    hl: Math.max(4, (Number(f.props.length) || 22) * 0.5),
+    hw: Math.max(2, (Number(f.props.width) || 12) * 0.5) + 3
+  };
+}
+
 export function getBuildingRotateHandle(f, zoom = 1) {
   const rad = ((Number(f.props?.rotation) || 0) * Math.PI) / 180;
-  const dist = (f.h || 14) / 2 + 22 / zoom;
+  let hh = (f.h || 14) / 2;
+  if (f.type === 'sym_bridge') {
+    hh = getBridgeHalfSize(f).hw;
+  } else if (f.kind !== 'building') {
+    hh = 14;
+  }
+  const dist = hh + 22 / zoom;
   // Local top direction (0, -dist) rotated by rad
   return {
     x: f.x + Math.sin(rad) * dist,
     y: f.y - Math.cos(rad) * dist
   };
+}
+
+export function getBridgeResizeHandle(f, zoom = 1) {
+  const rad = ((Number(f.props?.rotation) || 0) * Math.PI) / 180;
+  const { hl, hw } = getBridgeHalfSize(f);
+  const lx = hl + 4 / zoom;
+  const ly = hw + 4 / zoom;
+  return {
+    x: f.x + lx * Math.cos(rad) - ly * Math.sin(rad),
+    y: f.y + lx * Math.sin(rad) + ly * Math.cos(rad)
+  };
+}
+
+function drawRotateHandleControl(ctx, hh, stemLen, zoom) {
+  ctx.setLineDash([]);
+  ctx.beginPath();
+  ctx.moveTo(0, -hh);
+  ctx.lineTo(0, -hh - stemLen);
+  ctx.strokeStyle = '#dd732c';
+  ctx.lineWidth = 1.6 / zoom;
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.arc(0, -hh - stemLen, 6.5 / zoom, 0, Math.PI * 2);
+  ctx.fillStyle = '#ffffff';
+  ctx.fill();
+  ctx.strokeStyle = '#dd732c';
+  ctx.lineWidth = 2 / zoom;
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.arc(0, -hh - stemLen, 3 / zoom, -Math.PI * 0.7, Math.PI * 0.6);
+  ctx.strokeStyle = '#dd732c';
+  ctx.lineWidth = 1.3 / zoom;
+  ctx.stroke();
 }
 
 function drawSelectionHighlight(ctx, f, zoom, showHandles = true) {
@@ -1206,12 +1394,22 @@ function drawSelectionHighlight(ctx, f, zoom, showHandles = true) {
   ctx.lineWidth = 2 / zoom;
   ctx.setLineDash([5 / zoom, 4 / zoom]);
 
-  if (f.kind === 'point' || f.kind === 'label') {
-    ctx.strokeRect(f.x - 16, f.y - 16, 32, 32);
-  } else if (f.kind === 'building') {
-    const hw = (f.w || 26) / 2 + 4 / zoom;
-    const hh = (f.h || 14) / 2 + 4 / zoom;
+  const isRotatableBox =
+    f.kind === 'building' || f.type === 'sym_bridge' || f.type === 'sym_dam' || f.kind === 'label';
+
+  if (isRotatableBox) {
+    const pad = 4 / zoom;
     const stemLen = 18 / zoom;
+    let hw = 14 + pad;
+    let hh = 14 + pad;
+    if (f.kind === 'building') {
+      hw = (f.w || 26) / 2 + pad;
+      hh = (f.h || 14) / 2 + pad;
+    } else if (f.type === 'sym_bridge') {
+      const sz = getBridgeHalfSize(f);
+      hw = sz.hl + pad;
+      hh = sz.hw + pad;
+    }
 
     ctx.save();
     ctx.translate(f.x, f.y);
@@ -1219,32 +1417,20 @@ function drawSelectionHighlight(ctx, f, zoom, showHandles = true) {
     ctx.strokeRect(-hw, -hh, hw * 2, hh * 2);
 
     if (showHandles) {
-      // Stem to rotation handle
-      ctx.setLineDash([]);
-      ctx.beginPath();
-      ctx.moveTo(0, -hh);
-      ctx.lineTo(0, -hh - stemLen);
-      ctx.strokeStyle = '#dd732c';
-      ctx.lineWidth = 1.6 / zoom;
-      ctx.stroke();
+      drawRotateHandleControl(ctx, hh, stemLen, zoom);
 
-      // Circular rotation handle
-      ctx.beginPath();
-      ctx.arc(0, -hh - stemLen, 6.5 / zoom, 0, Math.PI * 2);
-      ctx.fillStyle = '#ffffff';
-      ctx.fill();
-      ctx.strokeStyle = '#dd732c';
-      ctx.lineWidth = 2 / zoom;
-      ctx.stroke();
-
-      // Tiny rotation arc inside handle
-      ctx.beginPath();
-      ctx.arc(0, -hh - stemLen, 3 / zoom, -Math.PI * 0.7, Math.PI * 0.6);
-      ctx.strokeStyle = '#dd732c';
-      ctx.lineWidth = 1.3 / zoom;
-      ctx.stroke();
+      if (f.type === 'sym_bridge') {
+        const s = 9 / zoom;
+        ctx.fillStyle = '#ffffff';
+        ctx.strokeStyle = '#dd732c';
+        ctx.lineWidth = 2 / zoom;
+        ctx.fillRect(hw - s / 2, hh - s / 2, s, s);
+        ctx.strokeRect(hw - s / 2, hh - s / 2, s, s);
+      }
     }
     ctx.restore();
+  } else if (f.kind === 'point') {
+    ctx.strokeRect(f.x - 16, f.y - 16, 32, 32);
   } else if (f.points && f.points.length >= 2) {
     ctx.beginPath();
     ctx.moveTo(f.points[0].x, f.points[0].y);
