@@ -4,8 +4,8 @@
  * dynamic water/coastlines, buildings, zones, boundaries, symbols, and halo typography.
  */
 
-import { drawPointSymbol } from './catalog.js?v=15';
-import { t } from './i18n.js?v=15';
+import { drawPointSymbol } from './catalog.js?v=16';
+import { t } from './i18n.js?v=16';
 import { traceLocalBuildingPath } from './buildingGeometry.js?v=5';
 import { evaluateRoadGradeSpans } from './grade.js?v=15';
 
@@ -930,12 +930,11 @@ function drawAllTunnels(ctx, features) {
     drawTunnelPortal(ctx, pn.x, pn.y, endOutAngle, halfW, '#1e293b');
 
     if (f.props?.routeNo && st) {
-      const mid = getPolylineMidpoint(f.points);
-      drawRouteShield(ctx, f.type, String(f.props.routeNo), mid.x, mid.y);
+      const sp = getRoadShieldPose(f);
+      drawRouteShield(ctx, f.type, String(f.props.routeNo), sp.x, sp.y);
     }
     if (f.props?.label) {
-      const mid = getPolylineMidpoint(dense);
-      drawHaloText(ctx, f.props.label, mid.x, mid.y - (halfW + 9), '#1e293b', 11.5, '700');
+      drawRoadNameText(ctx, f, '#1e293b', 11.5, '700');
     }
 
     ctx.restore();
@@ -1187,17 +1186,14 @@ function drawSurfaceTransportation(ctx, features) {
       ctx.save();
       for (const r of roads) {
         if (!r._drawLabel) continue;
-        const ptsForLabel = r._fullPoints || r.points;
         const routeNo = r.props?.routeNo;
         const label = r.props?.label;
         if (routeNo) {
-          const mid = getPolylineMidpoint(ptsForLabel);
-          drawRouteShield(ctx, r.type, String(routeNo), mid.x, mid.y);
+          const sp = getRoadShieldPose(r);
+          drawRouteShield(ctx, r.type, String(routeNo), sp.x, sp.y);
         }
         if (label) {
-          const idx = Math.floor(ptsForLabel.length * 0.35);
-          const pt = ptsForLabel[Math.min(ptsForLabel.length - 1, idx)];
-          drawHaloText(ctx, label, pt.x, pt.y - 12, '#334155', 11, '600');
+          drawRoadNameText(ctx, r, '#334155', 11, '600');
         }
       }
       ctx.restore();
@@ -1576,6 +1572,79 @@ function drawHaloText(ctx, text, x, y, color = '#111827', size = 12, weight = '6
   ctx.restore();
 }
 
+export function getRoadShieldPose(f) {
+  const code = String(f?.props?.routeNo || '');
+  const w = Math.max(20, code.length * 8 + 10);
+  const h = 16;
+  if (f?.props?.shieldPos && Number.isFinite(Number(f.props.shieldPos.x)) && Number.isFinite(Number(f.props.shieldPos.y))) {
+    return { x: Number(f.props.shieldPos.x), y: Number(f.props.shieldPos.y), w, h };
+  }
+  const pts = f?._fullPoints || f?.points || [];
+  const smooth = f?._fullSmooth != null ? f._fullSmooth : f?.props?.smooth !== false;
+  const dense = flattenCurvePoints(pts, smooth, 16);
+  const mid = getPolylineMidpoint(dense);
+  return { x: mid.x, y: mid.y, w, h };
+}
+
+export function getRoadLabelPose(f) {
+  const text = String(f?.props?.label || '');
+  const hw = Math.max(18, text.length * 5.6 + 6);
+  const hh = 8.5;
+  const rot = Number(f?.props?.labelRot) || 0;
+  if (f?.props?.labelPos && Number.isFinite(Number(f.props.labelPos.x)) && Number.isFinite(Number(f.props.labelPos.y))) {
+    return { x: Number(f.props.labelPos.x), y: Number(f.props.labelPos.y), rot, hw, hh };
+  }
+  const pts = f?._fullPoints || f?.points || [];
+  const smooth = f?._fullSmooth != null ? f._fullSmooth : f?.props?.smooth !== false;
+  const dense = flattenCurvePoints(pts, smooth, 16);
+  if (dense.length < 2) {
+    return { x: pts[0]?.x || 0, y: (pts[0]?.y || 0) - 13, rot, hw, hh };
+  }
+  const cum = computeCumArc(dense);
+  const totalLen = cum[cum.length - 1] || 0;
+  const targetS = totalLen * 0.35;
+  let pt = dense[0];
+  let ang = 0;
+  for (let i = 0; i < cum.length - 1; i++) {
+    if (targetS <= cum[i + 1] || i === cum.length - 2) {
+      const span = cum[i + 1] - cum[i];
+      const tProj = span > 1e-6 ? Math.max(0, Math.min(1, (targetS - cum[i]) / span)) : 0;
+      pt = {
+        x: dense[i].x + (dense[i + 1].x - dense[i].x) * tProj,
+        y: dense[i].y + (dense[i + 1].y - dense[i].y) * tProj
+      };
+      ang = Math.atan2(dense[i + 1].y - dense[i].y, dense[i + 1].x - dense[i].x);
+      break;
+    }
+  }
+  let nx = -Math.sin(ang);
+  let ny = Math.cos(ang);
+  if (ny > 0) {
+    nx = -nx;
+    ny = -ny;
+  }
+  return { x: pt.x + nx * 13, y: pt.y + ny * 13, rot, hw, hh };
+}
+
+export function getRoadLabelRotateHandle(f, zoom = 1) {
+  const pose = getRoadLabelPose(f);
+  const rad = (pose.rot * Math.PI) / 180;
+  const dist = pose.hh + 4 / zoom + 16 / zoom;
+  return {
+    x: pose.x + Math.sin(rad) * dist,
+    y: pose.y - Math.cos(rad) * dist
+  };
+}
+
+function drawRoadNameText(ctx, f, color = '#334155', size = 11, weight = '600') {
+  const pose = getRoadLabelPose(f);
+  ctx.save();
+  ctx.translate(pose.x, pose.y);
+  if (pose.rot) ctx.rotate((pose.rot * Math.PI) / 180);
+  drawHaloText(ctx, f.props.label, 0, 0, color, size, weight, 'center');
+  ctx.restore();
+}
+
 export function getBridgeHalfSize(f) {
   const hasCustom = f?.props?.length != null || f?.props?.width != null;
   if (!hasCustom) {
@@ -1767,6 +1836,34 @@ function drawSelectionHighlight(ctx, f, zoom, showHandles = true) {
       ctx.arc(p.x, p.y, 4.5 / zoom, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
+    }
+
+    if (showHandles && f.kind === 'line') {
+      if (f.props?.routeNo && ROAD_STYLES[f.type]) {
+        const sp = getRoadShieldPose(f);
+        const p = 3 / zoom;
+        ctx.save();
+        ctx.strokeStyle = '#0284c7';
+        ctx.lineWidth = 1.6 / zoom;
+        ctx.setLineDash([4 / zoom, 3 / zoom]);
+        ctx.strokeRect(sp.x - sp.w * 0.5 - p, sp.y - sp.h * 0.5 - p, sp.w + p * 2, sp.h + p * 2);
+        ctx.restore();
+      }
+      if (f.props?.label) {
+        const lp = getRoadLabelPose(f);
+        const p = 3 / zoom;
+        const hw = lp.hw + p;
+        const hh = lp.hh + p;
+        ctx.save();
+        ctx.translate(lp.x, lp.y);
+        if (lp.rot) ctx.rotate((lp.rot * Math.PI) / 180);
+        ctx.strokeStyle = '#dd732c';
+        ctx.lineWidth = 1.6 / zoom;
+        ctx.setLineDash([4 / zoom, 3 / zoom]);
+        ctx.strokeRect(-hw, -hh, hw * 2, hh * 2);
+        drawRotateHandleControl(ctx, hh, 16 / zoom, zoom);
+        ctx.restore();
+      }
     }
   }
   ctx.restore();

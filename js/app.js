@@ -1,8 +1,8 @@
-import { CATEGORIES, SYMBOL_CATALOG, SYMBOL_MAP, SUBWAY_COLORS, UNOPENED_ELIGIBLE_TYPES, drawSymbolThumbnail } from './catalog.js?v=15';
+import { CATEGORIES, SYMBOL_CATALOG, SYMBOL_MAP, SUBWAY_COLORS, UNOPENED_ELIGIBLE_TYPES, drawSymbolThumbnail } from './catalog.js?v=16';
 import { TerrainEngine } from './terrain.js?v=9';
-import { renderMapScene, computeScaleBarInfo, flattenCurvePoints, getBuildingRotateHandle, getBridgeHalfSize, getBridgeResizeHandle, getBuildingResizeHandles, getBridgeBendHandle } from './renderer.js?v=15';
+import { renderMapScene, computeScaleBarInfo, flattenCurvePoints, getBuildingRotateHandle, getBridgeHalfSize, getBridgeResizeHandle, getBuildingResizeHandles, getBridgeBendHandle, getRoadShieldPose, getRoadLabelPose, getRoadLabelRotateHandle } from './renderer.js?v=16';
 import { buildSampleMap } from './sampleMap.js?v=3';
-import { getLang, setLang, t, getSymbolText } from './i18n.js?v=15';
+import { getLang, setLang, t, getSymbolText } from './i18n.js?v=16';
 import { BUILDING_SHAPES, findOverlappingBuildingCluster, mergeBuildings, isPointInBuilding } from './buildingGeometry.js?v=3';
 import { ROAD_GRADE_STANDARDS, ROAD_DECK_WIDTHS, evaluateRoadSegmentGrade, evaluateRoadGradeSpans, mergeBridgeSpans } from './grade.js?v=15';
 import {
@@ -382,6 +382,16 @@ class VirtualMapApp {
     canvas.addEventListener('gesturechange', (e) => {
       e.preventDefault();
       const sel = this.selectedId ? this.features.find((f) => f.id === this.selectedId) : null;
+      if (sel && sel.kind === 'line' && sel.props?.label) {
+        if (!sel.props) sel.props = {};
+        const delta = Math.abs(e.deltaX) >= Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+        let next = Math.round((Number(sel.props.labelRot) || 0) + delta * 0.4);
+        next = ((next + 180) % 360 + 360) % 360 - 180;
+        sel.props.labelRot = next;
+        this._syncLabelRotInput(next);
+        this.render();
+        return;
+      }
       if (sel && (sel.kind === 'building' || sel.kind === 'label' || sel.type === 'sym_bridge' || sel.type === 'sym_dam')) {
         const delta = (e.rotation || 0) - (this._gestureLastRot || 0);
         this._gestureLastRot = e.rotation || 0;
@@ -666,6 +676,24 @@ class VirtualMapApp {
             clrRow.appendChild(clrBtn);
             card.appendChild(clrRow);
           }
+          if (selectedFeature.props?.shieldPos || selectedFeature.props?.labelPos || selectedFeature.props?.labelRot) {
+            const rstBtn = document.createElement('button');
+            rstBtn.type = 'button';
+            rstBtn.className = 'prop-btn';
+            rstBtn.textContent = t('resetShieldLabelPos');
+            rstBtn.addEventListener('click', () => {
+              this.pushHistory();
+              delete selectedFeature.props.shieldPos;
+              delete selectedFeature.props.labelPos;
+              delete selectedFeature.props.labelRot;
+              this._updateDescriptionPanel();
+              this.render();
+            });
+            const rstRow = document.createElement('div');
+            rstRow.className = 'prop-actions';
+            rstRow.appendChild(rstBtn);
+            card.appendChild(rstRow);
+          }
           if (selectedFeature.props?.tunnel && this._isSubRiverTunnel(selectedFeature)) {
             const subBtn = document.createElement('button');
             subBtn.type = 'button';
@@ -679,6 +707,12 @@ class VirtualMapApp {
           }
         }
         card.appendChild(contRow);
+        if (UNOPENED_ELIGIBLE_TYPES.has(selectedFeature.type) && (selectedFeature.props?.routeNo || selectedFeature.props?.label)) {
+          const tip = document.createElement('p');
+          tip.className = 'desc-text';
+          tip.textContent = t('roadBadgeLabelTip');
+          card.appendChild(tip);
+        }
       } else {
         card.appendChild(form);
       }
@@ -1023,6 +1057,10 @@ class VirtualMapApp {
 
     if (typeId === 'road_expressway' || typeId === 'road_expressway_oneway' || typeId === 'road_national' || typeId === 'road_local') {
       addTextRow(t('propRouteNo'), 'routeNo', t('propRoutePlaceholder'));
+    }
+
+    if (selectedFeature && selectedFeature.kind === 'line' && UNOPENED_ELIGIBLE_TYPES.has(typeId)) {
+      addNumberRow(t('propRoadLabelRot'), 'labelRot', -180, 180, 5);
     }
 
     if (typeId === 'label') {
@@ -1593,6 +1631,14 @@ class VirtualMapApp {
             return;
           }
         }
+        if (sel.kind === 'line' && !sel.props?.tunnel) {
+          const lineHandle = this._hitRoadBadgeOrLabelHandles(sel, wpt.x, wpt.y, true);
+          if (lineHandle) {
+            this.pushHistory();
+            this.dragState = lineHandle;
+            return;
+          }
+        }
       }
     }
 
@@ -1640,6 +1686,22 @@ class VirtualMapApp {
               return;
             }
           }
+        }
+      }
+
+      // Direct hit on any road's route shield or road name label
+      for (let i = this.features.length - 1; i >= 0; i--) {
+        const rf = this.features[i];
+        if (rf.kind !== 'line' || !UNOPENED_ELIGIBLE_TYPES.has(rf.type)) continue;
+        const badgeHit = this._hitRoadBadgeOrLabelHandles(rf, wpt.x, wpt.y, false);
+        if (badgeHit) {
+          this.selectedId = rf.id;
+          this.selectedIds = [rf.id];
+          this._updateDescriptionPanel();
+          this.pushHistory();
+          this.dragState = badgeHit;
+          this.render();
+          return;
         }
       }
 
@@ -1946,6 +2008,26 @@ class VirtualMapApp {
           }
         }
         this._syncBridgeSizeInputs(f.props.length, f.props.width);
+      } else if (this.dragState.type === 'rotate-road-label') {
+        let deg = Math.round((Math.atan2(wpt.y - this.dragState.cy, wpt.x - this.dragState.cx) * 180) / Math.PI + 90);
+        if (deg > 180) deg -= 360;
+        if (deg < -180) deg += 360;
+        if (e.shiftKey) deg = Math.round(deg / 15) * 15;
+        if (!f.props) f.props = {};
+        f.props.labelRot = deg;
+        this._syncLabelRotInput(deg);
+      } else if (this.dragState.type === 'move-road-shield') {
+        if (!f.props) f.props = {};
+        f.props.shieldPos = {
+          x: Math.round(wpt.x + this.dragState.offX),
+          y: Math.round(wpt.y + this.dragState.offY)
+        };
+      } else if (this.dragState.type === 'move-road-label') {
+        if (!f.props) f.props = {};
+        f.props.labelPos = {
+          x: Math.round(wpt.x + this.dragState.offX),
+          y: Math.round(wpt.y + this.dragState.offY)
+        };
       } else if (this.dragState.type === 'vertex') {
         let nextPt = { x: wpt.x, y: wpt.y };
         const isEnd = this.dragState.index === 0 || this.dragState.index === f.points.length - 1;
@@ -1990,6 +2072,14 @@ class VirtualMapApp {
             p.x += dx;
             p.y += dy;
           });
+          if (f.props?.shieldPos) {
+            f.props.shieldPos.x += dx;
+            f.props.shieldPos.y += dy;
+          }
+          if (f.props?.labelPos) {
+            f.props.labelPos.x += dx;
+            f.props.labelPos.y += dy;
+          }
         } else {
           f.x += dx;
           f.y += dy;
@@ -2104,6 +2194,16 @@ class VirtualMapApp {
     if (e.altKey && this.selectedId) {
       // Option(Alt) + two-finger swipe rotates selected building / rotatable symbol
       const sel = this.features.find((f) => f.id === this.selectedId);
+      if (sel && sel.kind === 'line' && sel.props?.label) {
+        if (!sel.props) sel.props = {};
+        const delta = Math.abs(e.deltaX) >= Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+        let next = Math.round((Number(sel.props.labelRot) || 0) + delta * 0.4);
+        next = ((next + 180) % 360 + 360) % 360 - 180;
+        sel.props.labelRot = next;
+        this._syncLabelRotInput(next);
+        this.render();
+        return;
+      }
       if (sel && (sel.kind === 'building' || sel.kind === 'label' || sel.type === 'sym_bridge' || sel.type === 'sym_dam')) {
         if (!sel.props) sel.props = {};
         const delta = Math.abs(e.deltaX) >= Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
@@ -2207,6 +2307,11 @@ class VirtualMapApp {
 
   _syncRotationInput(val) {
     const inp = this.dom.descBody.querySelector('input[data-prop-key="rotation"]');
+    if (inp) inp.value = String(val);
+  }
+
+  _syncLabelRotInput(val) {
+    const inp = this.dom.descBody.querySelector('input[data-prop-key="labelRot"]');
     if (inp) inp.value = String(val);
   }
 
@@ -3331,6 +3436,36 @@ class VirtualMapApp {
       }
     }
     return best;
+  }
+
+  _hitRoadBadgeOrLabelHandles(f, wx, wy, includeRotHandle = true) {
+    if (!f || f.kind !== 'line') return null;
+    const tol = 5 / this.zoom;
+    if (includeRotHandle && f.props?.label) {
+      const rh = getRoadLabelRotateHandle(f, this.zoom);
+      if (Math.hypot(rh.x - wx, rh.y - wy) <= 10 / this.zoom) {
+        const lp = getRoadLabelPose(f);
+        return { type: 'rotate-road-label', feature: f, cx: lp.x, cy: lp.y };
+      }
+    }
+    if (f.props?.routeNo && UNOPENED_ELIGIBLE_TYPES.has(f.type)) {
+      const sp = getRoadShieldPose(f);
+      if (Math.abs(wx - sp.x) <= sp.w * 0.5 + tol && Math.abs(wy - sp.y) <= sp.h * 0.5 + tol) {
+        return { type: 'move-road-shield', feature: f, offX: sp.x - wx, offY: sp.y - wy };
+      }
+    }
+    if (f.props?.label) {
+      const lp = getRoadLabelPose(f);
+      const rad = (lp.rot * Math.PI) / 180;
+      const dx = wx - lp.x;
+      const dy = wy - lp.y;
+      const lx = dx * Math.cos(rad) + dy * Math.sin(rad);
+      const ly = -dx * Math.sin(rad) + dy * Math.cos(rad);
+      if (Math.abs(lx) <= lp.hw + tol && Math.abs(ly) <= lp.hh + tol) {
+        return { type: 'move-road-label', feature: f, offX: lp.x - wx, offY: lp.y - wy };
+      }
+    }
+    return null;
   }
 
   _hitTestFeature(wx, wy) {
