@@ -1,11 +1,11 @@
-import { CATEGORIES, SYMBOL_CATALOG, SYMBOL_MAP, SUBWAY_COLORS, UNOPENED_ELIGIBLE_TYPES, drawSymbolThumbnail } from './catalog.js?v=22';
+import { CATEGORIES, SYMBOL_CATALOG, SYMBOL_MAP, SUBWAY_COLORS, UNOPENED_ELIGIBLE_TYPES, drawSymbolThumbnail } from './catalog.js?v=23';
 import { TerrainEngine } from './terrain.js?v=9';
-import { renderMapScene, computeScaleBarInfo, flattenCurvePoints, getBuildingRotateHandle, getBridgeHalfSize, getBridgeResizeHandle, getBuildingResizeHandles, getBridgeBendHandle, getRoadShieldPose, getRoadLabelPose, getRoadLabelRotateHandle } from './renderer.js?v=22';
+import { renderMapScene, computeScaleBarInfo, flattenCurvePoints, getBuildingRotateHandle, getBridgeHalfSize, getBridgeResizeHandle, getBuildingResizeHandles, getBridgeBendHandle, getRoadShieldPose, getRoadLabelPose, getRoadLabelRotateHandle } from './renderer.js?v=23';
 import { buildSampleMap } from './sampleMap.js?v=4';
-import { getLang, setLang, t, getSymbolText } from './i18n.js?v=22';
+import { getLang, setLang, t, getSymbolText } from './i18n.js?v=23';
 import { renderManualModalContent } from './manualContent.js?v=19';
 import { BUILDING_SHAPES, findOverlappingBuildingCluster, mergeBuildings, isPointInBuilding } from './buildingGeometry.js?v=3';
-import { AUTO_BUILDING_ZONE_TYPES, generateBuildingsForZone } from './zoneGenerator.js?v=1';
+import { AUTO_BUILDING_ZONE_TYPES, generateZoneContent } from './zoneGenerator.js?v=3';
 import { ROAD_GRADE_STANDARDS, ROAD_DECK_WIDTHS, evaluateRoadSegmentGrade, evaluateRoadGradeSpans, mergeBridgeSpans } from './grade.js?v=15';
 import {
   detectExternalFileKind,
@@ -874,11 +874,15 @@ class VirtualMapApp {
       }
 
       if (selectedFeature && AUTO_BUILDING_ZONE_TYPES.has(selectedFeature.type)) {
-        const count = this.features.filter((f) => f.props?.zoneId === selectedFeature.id).length;
+        const count = this.features.filter((f) => f.kind === 'building' && f.props?.zoneId === selectedFeature.id).length;
+        const roadCount = this.features.filter((f) => f.kind === 'line' && f.props?.zoneId === selectedFeature.id).length;
         const statusP = document.createElement('p');
         statusP.className = 'zone-gen-status';
         statusP.id = 'zone-gen-status';
-        statusP.textContent = t('zoneGenCount', { count });
+        statusP.textContent =
+          roadCount > 0
+            ? t('zoneGenCountWithRoads', { roads: roadCount, count })
+            : t('zoneGenCount', { count });
         card.appendChild(statusP);
 
         const zoneBtnRow = document.createElement('div');
@@ -1491,6 +1495,35 @@ class VirtualMapApp {
     }
 
     if (AUTO_BUILDING_ZONE_TYPES.has(typeId)) {
+      const roadGenRow = document.createElement('div');
+      roadGenRow.className = 'prop-row';
+      roadGenRow.innerHTML = `<label>${t('propZoneAutoRoads')}</label>`;
+      const rSeg = document.createElement('div');
+      rSeg.className = 'segmented-toggle';
+      const btnRoadOff = document.createElement('button');
+      btnRoadOff.type = 'button';
+      btnRoadOff.className = `seg-btn ${!props.autoRoads ? 'active' : ''}`;
+      btnRoadOff.textContent = t('zoneRoadsOff');
+      const btnRoadOn = document.createElement('button');
+      btnRoadOn.type = 'button';
+      btnRoadOn.className = `seg-btn ${props.autoRoads ? 'active' : ''}`;
+      btnRoadOn.textContent = t('zoneRoadsOn');
+      const pickAutoRoads = (enabled) => {
+        if (selectedFeature) this.pushHistory();
+        btnRoadOff.classList.toggle('active', !enabled);
+        btnRoadOn.classList.toggle('active', enabled);
+        onChange('autoRoads', enabled);
+        if (selectedFeature) {
+          this.regenerateZoneBuildings(selectedFeature, { keepSeed: true, pushUndo: false });
+        }
+      };
+      btnRoadOff.addEventListener('click', () => pickAutoRoads(false));
+      btnRoadOn.addEventListener('click', () => pickAutoRoads(true));
+      rSeg.appendChild(btnRoadOff);
+      rSeg.appendChild(btnRoadOn);
+      roadGenRow.appendChild(rSeg);
+      form.appendChild(roadGenRow);
+
       const densRow = document.createElement('div');
       densRow.className = 'prop-row';
       densRow.innerHTML = `<label>${t('propZoneDensity')}</label>`;
@@ -3175,16 +3208,16 @@ class VirtualMapApp {
   }
 
   _applyZoneGeneration(zoneFeature) {
-    if (!zoneFeature || !AUTO_BUILDING_ZONE_TYPES.has(zoneFeature.type)) return [];
+    if (!zoneFeature || !AUTO_BUILDING_ZONE_TYPES.has(zoneFeature.type)) return { roads: [], buildings: [] };
     this.features = this.features.filter((f) => f.props?.zoneId !== zoneFeature.id);
-    const created = generateBuildingsForZone(
+    const { roads, buildings } = generateZoneContent(
       zoneFeature,
       this.terrain,
       this.features,
       () => `f_${Date.now()}_${this.nextId++}`
     );
-    this.features.push(...created);
-    return created;
+    this.features.push(...roads, ...buildings);
+    return { roads, buildings };
   }
 
   regenerateZoneBuildings(zoneFeature, { keepSeed = false, pushUndo = true } = {}) {
@@ -3194,10 +3227,13 @@ class VirtualMapApp {
     if (!keepSeed || !zoneFeature.props.genSeed) {
       zoneFeature.props.genSeed = Math.floor(Math.random() * 1e9);
     }
-    const created = this._applyZoneGeneration(zoneFeature);
+    const { roads, buildings } = this._applyZoneGeneration(zoneFeature);
     const statusEl = document.getElementById('zone-gen-status');
     if (statusEl) {
-      statusEl.textContent = t('zoneGenCount', { count: created.length });
+      statusEl.textContent =
+        roads.length > 0
+          ? t('zoneGenCountWithRoads', { roads: roads.length, count: buildings.length })
+          : t('zoneGenCount', { count: buildings.length });
     } else {
       this._updateDescriptionPanel();
     }
