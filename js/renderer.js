@@ -4,8 +4,8 @@
  * dynamic water/coastlines, buildings, zones, boundaries, symbols, and halo typography.
  */
 
-import { drawPointSymbol } from './catalog.js?v=13';
-import { t } from './i18n.js?v=13';
+import { drawPointSymbol } from './catalog.js?v=14';
+import { t } from './i18n.js?v=14';
 import { traceLocalBuildingPath } from './buildingGeometry.js?v=5';
 
 const ROAD_HIERARCHY = {
@@ -297,12 +297,12 @@ export function renderMapScene(ctx, state, viewportInfo) {
       drawActivePreview(ctx, activeDraw, hoverWorld, zoom, state.gradeCheck);
     }
 
-    if (state.hoverSnap && activeTool === 'sym_station') {
+    if (state.hoverSnap && (activeTool === 'sym_station' || activeTool === 'sym_bridge')) {
       const snap = state.hoverSnap;
       ctx.save();
       ctx.beginPath();
       ctx.arc(snap.x, snap.y, 9 / zoom, 0, Math.PI * 2);
-      ctx.strokeStyle = snap.color || '#9333ea';
+      ctx.strokeStyle = snap.color || (activeTool === 'sym_bridge' ? '#0284c7' : '#9333ea');
       ctx.fillStyle = 'rgba(255, 255, 255, 0.75)';
       ctx.lineWidth = 2.5 / zoom;
       ctx.fill();
@@ -1429,7 +1429,8 @@ export function getBuildingRotateHandle(f, zoom = 1) {
   const rad = ((Number(f.props?.rotation) || 0) * Math.PI) / 180;
   let hh = (f.h || 14) / 2;
   if (f.type === 'sym_bridge') {
-    hh = getBridgeHalfSize(f).hw;
+    const bend = Number(f.props?.bend) || 0;
+    hh = getBridgeHalfSize(f).hw + Math.max(0, -bend);
   } else if (f.kind !== 'building') {
     hh = 14;
   }
@@ -1444,11 +1445,21 @@ export function getBuildingRotateHandle(f, zoom = 1) {
 export function getBridgeResizeHandle(f, zoom = 1) {
   const rad = ((Number(f.props?.rotation) || 0) * Math.PI) / 180;
   const { hl, hw } = getBridgeHalfSize(f);
+  const bend = Number(f.props?.bend) || 0;
   const lx = hl + 4 / zoom;
-  const ly = hw + 4 / zoom;
+  const ly = hw + 4 / zoom + Math.max(0, bend);
   return {
     x: f.x + lx * Math.cos(rad) - ly * Math.sin(rad),
     y: f.y + lx * Math.sin(rad) + ly * Math.cos(rad)
+  };
+}
+
+export function getBridgeBendHandle(f) {
+  const rad = ((Number(f.props?.rotation) || 0) * Math.PI) / 180;
+  const bend = Number(f.props?.bend) || 0;
+  return {
+    x: f.x - bend * Math.sin(rad),
+    y: f.y + bend * Math.cos(rad)
   };
 }
 
@@ -1513,22 +1524,29 @@ function drawSelectionHighlight(ctx, f, zoom, showHandles = true) {
     const stemLen = 18 / zoom;
     let hw = 14 + pad;
     let hh = 14 + pad;
+    let minY = -hh;
+    let maxY = hh;
+    const bend = f.type === 'sym_bridge' ? Number(f.props?.bend) || 0 : 0;
     if (f.kind === 'building') {
       hw = (f.w || 26) / 2 + pad;
       hh = (f.h || 14) / 2 + pad;
+      minY = -hh;
+      maxY = hh;
     } else if (f.type === 'sym_bridge') {
       const sz = getBridgeHalfSize(f);
       hw = sz.hl + pad;
       hh = sz.hw + pad;
+      minY = -hh + Math.min(0, bend);
+      maxY = hh + Math.max(0, bend);
     }
 
     ctx.save();
     ctx.translate(f.x, f.y);
     if (f.props?.rotation) ctx.rotate((Number(f.props.rotation) * Math.PI) / 180);
-    ctx.strokeRect(-hw, -hh, hw * 2, hh * 2);
+    ctx.strokeRect(-hw, minY, hw * 2, maxY - minY);
 
     if (showHandles) {
-      drawRotateHandleControl(ctx, hh, stemLen, zoom);
+      drawRotateHandleControl(ctx, -minY, stemLen, zoom);
 
       if (f.kind === 'building') {
         const s = 8 / zoom;
@@ -1546,8 +1564,23 @@ function drawSelectionHighlight(ctx, f, zoom, showHandles = true) {
         ctx.fillStyle = '#ffffff';
         ctx.strokeStyle = '#dd732c';
         ctx.lineWidth = 2 / zoom;
-        ctx.fillRect(hw - s / 2, hh - s / 2, s, s);
-        ctx.strokeRect(hw - s / 2, hh - s / 2, s, s);
+        ctx.fillRect(hw - s / 2, maxY - s / 2, s, s);
+        ctx.strokeRect(hw - s / 2, maxY - s / 2, s, s);
+
+        // Center cyan diamond handle for curve bend
+        const ds = 6.5 / zoom;
+        ctx.setLineDash([]);
+        ctx.beginPath();
+        ctx.moveTo(0, bend - ds);
+        ctx.lineTo(ds, bend);
+        ctx.lineTo(0, bend + ds);
+        ctx.lineTo(-ds, bend);
+        ctx.closePath();
+        ctx.fillStyle = '#ffffff';
+        ctx.fill();
+        ctx.strokeStyle = '#0284c7';
+        ctx.lineWidth = 2 / zoom;
+        ctx.stroke();
       }
     }
     ctx.restore();

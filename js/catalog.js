@@ -1,4 +1,4 @@
-import { t } from './i18n.js?v=13';
+import { t } from './i18n.js?v=14';
 
 /**
  * Korean Cartographic Symbol Catalog (우리나라 기호 · 공통 기호 · 세계 기호)
@@ -1163,19 +1163,62 @@ export function drawPointSymbol(ctx, id, x, y, scale = 1, rotationDeg = 0, props
       const hw = hasCustomSize ? Math.max(2, (Number(props.width) || 12) * 0.5) : 3.8;
       const fl = Math.min(5, Math.max(2, hl * 0.22));
       const fh = Math.min(5, Math.max(1.8, hw * 0.42));
+      const bend = hasCustomSize ? (Number(props.bend) || 0) : 0;
+
       ctx.strokeStyle = strokeColor;
       ctx.lineWidth = hasCustomSize ? 1.8 : 1.7;
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
       ctx.beginPath();
-      ctx.moveTo(-hl, -(hw + fh));
-      ctx.lineTo(-hl + fl, -hw);
-      ctx.lineTo(hl - fl, -hw);
-      ctx.lineTo(hl, -(hw + fh));
-      ctx.moveTo(-hl, hw + fh);
-      ctx.lineTo(-hl + fl, hw);
-      ctx.lineTo(hl - fl, hw);
-      ctx.lineTo(hl, hw + fh);
+
+      if (Math.abs(bend) < 0.4) {
+        ctx.moveTo(-hl, -(hw + fh));
+        ctx.lineTo(-hl + fl, -hw);
+        ctx.lineTo(hl - fl, -hw);
+        ctx.lineTo(hl, -(hw + fh));
+        ctx.moveTo(-hl, hw + fh);
+        ctx.lineTo(-hl + fl, hw);
+        ctx.lineTo(hl - fl, hw);
+        ctx.lineTo(hl, hw + fh);
+      } else {
+        const steps = 18;
+        const topPts = [];
+        const botPts = [];
+        const tangents = [];
+        const normals = [];
+        for (let i = 0; i <= steps; i++) {
+          const t = i / steps;
+          const x = (2 * t - 1) * hl;
+          const y = 4 * t * (1 - t) * bend;
+          const dx = 2 * hl;
+          const dy = 4 * (1 - 2 * t) * bend;
+          const len = Math.hypot(dx, dy) || 1;
+          const tx = dx / len;
+          const ty = dy / len;
+          const nx = -ty;
+          const ny = tx;
+          tangents.push({ x: tx, y: ty });
+          normals.push({ x: nx, y: ny });
+          topPts.push({ x: x - nx * hw, y: y - ny * hw });
+          botPts.push({ x: x + nx * hw, y: y + ny * hw });
+        }
+
+        const t0 = tangents[0], n0 = normals[0];
+        const t1 = tangents[steps], n1 = normals[steps];
+        const wf = fl * 0.85;
+
+        // Top curved parapet + tangent-aligned wing flares
+        ctx.moveTo(topPts[0].x - t0.x * wf - n0.x * fh, topPts[0].y - t0.y * wf - n0.y * fh);
+        ctx.lineTo(topPts[0].x, topPts[0].y);
+        for (let i = 1; i <= steps; i++) ctx.lineTo(topPts[i].x, topPts[i].y);
+        ctx.lineTo(topPts[steps].x + t1.x * wf - n1.x * fh, topPts[steps].y + t1.y * wf - n1.y * fh);
+
+        // Bottom curved parapet + tangent-aligned wing flares
+        ctx.moveTo(botPts[0].x - t0.x * wf + n0.x * fh, botPts[0].y - t0.y * wf + n0.y * fh);
+        ctx.lineTo(botPts[0].x, botPts[0].y);
+        for (let i = 1; i <= steps; i++) ctx.lineTo(botPts[i].x, botPts[i].y);
+        ctx.lineTo(botPts[steps].x + t1.x * wf + n1.x * fh, botPts[steps].y + t1.y * wf + n1.y * fh);
+      }
       ctx.stroke();
       break;
     }

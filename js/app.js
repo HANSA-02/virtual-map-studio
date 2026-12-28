@@ -1,10 +1,10 @@
-import { CATEGORIES, SYMBOL_CATALOG, SYMBOL_MAP, SUBWAY_COLORS, UNOPENED_ELIGIBLE_TYPES, drawSymbolThumbnail } from './catalog.js?v=13';
+import { CATEGORIES, SYMBOL_CATALOG, SYMBOL_MAP, SUBWAY_COLORS, UNOPENED_ELIGIBLE_TYPES, drawSymbolThumbnail } from './catalog.js?v=14';
 import { TerrainEngine } from './terrain.js?v=9';
-import { renderMapScene, computeScaleBarInfo, flattenCurvePoints, getBuildingRotateHandle, getBridgeHalfSize, getBridgeResizeHandle, getBuildingResizeHandles } from './renderer.js?v=13';
+import { renderMapScene, computeScaleBarInfo, flattenCurvePoints, getBuildingRotateHandle, getBridgeHalfSize, getBridgeResizeHandle, getBuildingResizeHandles, getBridgeBendHandle } from './renderer.js?v=14';
 import { buildSampleMap } from './sampleMap.js?v=3';
-import { getLang, setLang, t, getSymbolText } from './i18n.js?v=13';
+import { getLang, setLang, t, getSymbolText } from './i18n.js?v=14';
 import { BUILDING_SHAPES, findOverlappingBuildingCluster, mergeBuildings, isPointInBuilding } from './buildingGeometry.js?v=3';
-import { ROAD_GRADE_STANDARDS, evaluateRoadSegmentGrade } from './grade.js?v=10';
+import { ROAD_GRADE_STANDARDS, ROAD_DECK_WIDTHS, evaluateRoadSegmentGrade } from './grade.js?v=10';
 import {
   detectExternalFileKind,
   decodePngHeightmap,
@@ -1139,9 +1139,10 @@ class VirtualMapApp {
       const bridgeProps = {
         ...props,
         length: props.length ?? 22,
-        width: props.width ?? 12
+        width: props.width ?? 12,
+        bend: props.bend ?? 0
       };
-      const addBridgeNum = (label, key, min, max, step = 1) => {
+      const addBridgeNum = (label, key, min, max, step = 1, allowNeg = false) => {
         const row = document.createElement('div');
         row.className = 'prop-row';
         row.innerHTML = `<label>${label}</label>`;
@@ -1152,12 +1153,17 @@ class VirtualMapApp {
         inp.max = String(max);
         inp.step = String(step);
         inp.value = String(bridgeProps[key]);
-        inp.addEventListener('input', (e) => onChange(key, Math.max(min, Number(e.target.value) || min)));
+        inp.addEventListener('input', (e) => {
+          const val = Number(e.target.value);
+          const next = allowNeg ? (Number.isFinite(val) ? Math.max(min, Math.min(max, val)) : 0) : Math.max(min, val || min);
+          onChange(key, next);
+        });
         row.appendChild(inp);
         form.appendChild(row);
       };
       addBridgeNum(t('propBridgeLength'), 'length', 8, 200, 2);
       addBridgeNum(t('propBridgeWidth'), 'width', 4, 100, 1);
+      addBridgeNum(t('propBridgeBend'), 'bend', -120, 120, 2, true);
       addNumberRow(t('propRotation'), 'rotation', -180, 180, 5);
     } else if (typeId === 'sym_dam') {
       addNumberRow(t('propRotation'), 'rotation', -180, 180, 5);
@@ -1518,6 +1524,12 @@ class VirtualMapApp {
           }
         }
         if (sel.type === 'sym_bridge') {
+          const bHandle = getBridgeBendHandle(sel);
+          if (Math.hypot(bHandle.x - wpt.x, bHandle.y - wpt.y) <= 10 / this.zoom) {
+            this.pushHistory();
+            this.dragState = { type: 'bend-bridge', feature: sel };
+            return;
+          }
           const rHandle = getBridgeResizeHandle(sel, this.zoom);
           if (Math.hypot(rHandle.x - wpt.x, rHandle.y - wpt.y) <= 11 / this.zoom) {
             this.pushHistory();
@@ -1650,6 +1662,18 @@ class VirtualMapApp {
             nextProps.rotation = Math.round((snap.angle * 180) / Math.PI);
           }
         }
+      } else if (sym.id === 'sym_bridge') {
+        const snap = this._findBridgeRoadSnap(wpt);
+        if (snap) {
+          placeX = snap.x;
+          placeY = snap.y;
+          nextProps.rotation = snap.rotDeg;
+          nextProps.bend = snap.bend;
+          nextProps.width = snap.width;
+          if (nextProps.length == null || nextProps.length === 22) {
+            nextProps.length = snap.length;
+          }
+        }
       }
 
       const feat = {
@@ -1761,7 +1785,12 @@ class VirtualMapApp {
     const { sx, sy } = this._eventCanvasCoords(e);
     const wpt = this.screenToWorld(sx, sy);
     this.hoverWorld = wpt;
-    this.hoverSnap = this.activeTool === 'sym_station' ? this._findRailSnap(wpt) : null;
+    this.hoverSnap =
+      this.activeTool === 'sym_station'
+        ? this._findRailSnap(wpt)
+        : this.activeTool === 'sym_bridge'
+        ? this._findBridgeRoadSnap(wpt)
+        : null;
     const hoverSym = SYMBOL_MAP[this.activeTool];
     if (this.activeDraw && this.activeDraw.mode === 'line') {
       this.hoverEndpointSnap = this._findLineEndpointSnap(wpt, this.activeDraw.type, {
@@ -1853,15 +1882,22 @@ class VirtualMapApp {
         f.x = Math.round(anchorWorld.x + cxLocal * cos - cyLocal * sin);
         f.y = Math.round(anchorWorld.y + cxLocal * sin + cyLocal * cos);
         this._syncBuildingSizeInputs(nextW, nextH);
+      } else if (this.dragState.type === 'bend-bridge') {
+        const rad = ((Number(f.props?.rotation) || 0) * Math.PI) / 180;
+        const localY = -(wpt.x - f.x) * Math.sin(rad) + (wpt.y - f.y) * Math.cos(rad);
+        if (!f.props) f.props = {};
+        f.props.bend = Math.max(-120, Math.min(120, Math.round(localY)));
+        this._syncBridgeBendInput(f.props.bend);
       } else if (this.dragState.type === 'resize-bridge') {
         const dx = wpt.x - f.x;
         const dy = wpt.y - f.y;
         const rad = ((Number(f.props?.rotation) || 0) * Math.PI) / 180;
         const lx = Math.abs(dx * Math.cos(rad) + dy * Math.sin(rad));
         const ly = Math.abs(-dx * Math.sin(rad) + dy * Math.cos(rad));
+        const bend = Number(f.props?.bend) || 0;
         if (!f.props) f.props = {};
         f.props.length = Math.max(8, Math.min(200, Math.round(lx * 2)));
-        f.props.width = Math.max(4, Math.min(100, Math.round((ly - 3) * 2)));
+        f.props.width = Math.max(4, Math.min(100, Math.round((ly - 3 - Math.max(0, bend)) * 2)));
         this._syncBridgeSizeInputs(f.props.length, f.props.width);
       } else if (this.dragState.type === 'vertex') {
         let nextPt = { x: wpt.x, y: wpt.y };
@@ -1919,6 +1955,7 @@ class VirtualMapApp {
     if (
       this.activeDraw ||
       this.activeTool === 'sym_station' ||
+      this.activeTool === 'sym_bridge' ||
       this.hoverEndpointSnap ||
       (hoverSym?.drawMode === 'line' && !this.activeDraw) ||
       this.activeTool === 'terrain-up' ||
@@ -2131,6 +2168,11 @@ class VirtualMapApp {
     const widInp = this.dom.descBody.querySelector('input[data-prop-key="width"]');
     if (lenInp) lenInp.value = String(lenVal);
     if (widInp) widInp.value = String(widVal);
+  }
+
+  _syncBridgeBendInput(bendVal) {
+    const inp = this.dom.descBody.querySelector('input[data-prop-key="bend"]');
+    if (inp) inp.value = String(bendVal);
   }
 
   _syncBuildingSizeInputs(wVal, hVal) {
@@ -2627,7 +2669,8 @@ class VirtualMapApp {
 
     const created = [];
     for (const [road, water] of pairs) {
-      const roadPts = flattenCurvePoints(road.points, road.props?.smooth !== false, 14);
+      const roadPts = flattenCurvePoints(road.points, road.props?.smooth !== false, 16);
+      const roadCum = computeCumulativeArcLength(roadPts);
       const waterPts = flattenCurvePoints(water.points, water.props?.smooth !== false, 14);
 
       for (let i = 0; i < roadPts.length - 1; i++) {
@@ -2647,26 +2690,25 @@ class VirtualMapApp {
 
           const roadAngle = Math.atan2(a2.y - a1.y, a2.x - a1.x);
           const waterAngle = Math.atan2(b2.y - b1.y, b2.x - b1.x);
-          let rotDeg = Math.round((roadAngle * 180) / Math.PI);
-          if (rotDeg > 180) rotDeg -= 360;
-          if (rotDeg < -180) rotDeg += 360;
-
           const sinTheta = Math.max(0.45, Math.abs(Math.sin(roadAngle - waterAngle)));
           const waterW = water.type === 'river' ? (Number(water.props?.width) || 3) + 1.5 : 4;
-          const length = Math.max(18, Math.min(80, Math.round(waterW / sinTheta + 10)));
+          const spanLen = Math.max(18, Math.min(80, Math.round(waterW / sinTheta + 10)));
+          const sHit = roadCum[i] + hit.t * (roadCum[i + 1] - roadCum[i]);
+          const curveSpan = computeCurveBridgeSpan(roadPts, roadCum, sHit - spanLen * 0.5, sHit + spanLen * 0.5);
           const width = ROAD_CROSSING_WIDTHS[road.type] || 8;
 
           const bridge = {
             id: `f_${Date.now()}_${this.nextId++}`,
             kind: 'point',
             type: 'sym_bridge',
-            x: Math.round(hit.x),
-            y: Math.round(hit.y),
+            x: curveSpan.x,
+            y: curveSpan.y,
             props: {
               label: '',
-              rotation: rotDeg,
-              length,
+              rotation: curveSpan.rotDeg,
+              length: curveSpan.length,
               width,
+              bend: curveSpan.bend,
               crossingRoadId: road.id,
               crossingWaterId: water.id
             }
@@ -2691,47 +2733,103 @@ class VirtualMapApp {
     }
     const created = [];
     const pts = roadFeature.points;
+    const smooth = roadFeature.props?.smooth !== false;
+    const stepsPerSeg = smooth && pts.length > 2 ? 16 : 1;
+    const dense = flattenCurvePoints(pts, smooth, 16);
+    const cum = computeCumulativeArcLength(dense);
+    const totalLen = cum[cum.length - 1];
+    if (totalLen < 12) return [];
+
     const sElev = roadFeature.props?.startElev != null ? Number(roadFeature.props.startElev) : null;
     const eElev = roadFeature.props?.endElev != null ? Number(roadFeature.props.endElev) : null;
     const segCount = Math.max(1, pts.length - 1);
-    for (let i = 0; i < pts.length - 1; i++) {
-      const segStartElev =
-        sElev != null && eElev != null ? sElev + (eElev - sElev) * (i / segCount) : i === 0 ? sElev : null;
-      const segEndElev =
-        sElev != null && eElev != null ? sElev + (eElev - sElev) * ((i + 1) / segCount) : i === segCount - 1 ? eElev : null;
-      const res = evaluateRoadSegmentGrade(this.terrain, roadFeature.type, pts[i], pts[i + 1], {
-        gradeLimitEnabled: this.gradeLimitEnabled,
-        isTunnel: false,
-        startElev: segStartElev,
-        endElev: segEndElev
-      });
-      if (!res.needsBridge || !res.bridgeSpan) continue;
-      const sp = res.bridgeSpan;
-      const hasNearby =
-        this.features.some((b) => b.type === 'sym_bridge' && Math.hypot(b.x - sp.x, b.y - sp.y) < 24) ||
-        created.some((b) => Math.hypot(b.x - sp.x, b.y - sp.y) < 24);
-      if (hasNearby) continue;
+    const width = ROAD_DECK_WIDTHS[roadFeature.type] || 8;
+    const std = ROAD_GRADE_STANDARDS[roadFeature.type] || { flat: 5, mountain: 8 };
+    const mPerPx = 1000 / Math.max(1, this.terrain.pxPerKm);
 
-      let rotDeg = Math.round((sp.angleRad * 180) / Math.PI);
-      if (rotDeg > 180) rotDeg -= 360;
-      if (rotDeg < -180) rotDeg += 360;
+    for (let i = 0; i < segCount; i++) {
+      const kStartSeg = i * stepsPerSeg;
+      const kEndSeg = Math.min(dense.length - 1, (i + 1) * stepsPerSeg);
+      const segS0 = cum[kStartSeg];
+      const segLen = Math.max(1, cum[kEndSeg] - segS0);
 
-      const bridge = {
-        id: `f_${Date.now()}_${this.nextId++}`,
-        kind: 'point',
-        type: 'sym_bridge',
-        x: sp.x,
-        y: sp.y,
-        props: {
-          label: '',
-          rotation: rotDeg,
-          length: sp.length,
-          width: sp.width,
-          autoValleyBridge: true
+      const e1 =
+        sElev != null && eElev != null
+          ? sElev + (eElev - sElev) * (i / segCount)
+          : i === 0 && sElev != null
+          ? sElev
+          : this.terrain.sampleElevation(dense[kStartSeg].x, dense[kStartSeg].y);
+      const e2 =
+        sElev != null && eElev != null
+          ? sElev + (eElev - sElev) * ((i + 1) / segCount)
+          : i === segCount - 1 && eElev != null
+          ? eElev
+          : this.terrain.sampleElevation(dense[kEndSeg].x, dense[kEndSeg].y);
+
+      const deckGrade = (Math.abs(e2 - e1) / (segLen * mPerPx)) * 100;
+      const maxAllow = (Math.max(e1, e2) - this.terrain.seaLevel >= 55 ? std.mountain : std.flat) * (this.gradeLimitEnabled ? 1.05 : 1.5);
+      if (deckGrade > maxAllow) continue;
+
+      // Sub-sample curve segment evenly so straight (2-pt) and curved segments both detect valley sag cleanly
+      const subN = Math.max(12, kEndSeg - kStartSeg);
+      let inSag = false;
+      let curStartS = segS0;
+      let curPeakSag = 0;
+      let maxBump = 0;
+      const spans = [];
+
+      for (let sIdx = 0; sIdx <= subN; sIdx++) {
+        const t = sIdx / subN;
+        const sCur = segS0 + segLen * t;
+        const pt = sampleDenseAtArcLength(dense, cum, sCur);
+        const groundE = this.terrain.sampleElevation(pt.x, pt.y);
+        const deckE = e1 + (e2 - e1) * t;
+        const sag = deckE - groundE;
+        const bump = groundE - deckE;
+        if (bump > maxBump) maxBump = bump;
+
+        if (sag >= 6) {
+          if (!inSag) {
+            inSag = true;
+            curStartS = sCur;
+            curPeakSag = sag;
+          } else if (sag > curPeakSag) {
+            curPeakSag = sag;
+          }
+        } else if (inSag) {
+          inSag = false;
+          if (curPeakSag >= 12) spans.push([curStartS, sCur]);
         }
-      };
-      this.features.push(bridge);
-      created.push(bridge);
+      }
+      if (inSag && curPeakSag >= 12) spans.push([curStartS, segS0 + segLen]);
+      if (maxBump >= 12) continue;
+
+      for (const [sA, sB] of spans) {
+        if (sB - sA < 12) continue;
+        const sp = computeCurveBridgeSpan(dense, cum, sA - 4, sB + 4);
+        const hasNearby =
+          this.features.some((b) => b.type === 'sym_bridge' && Math.hypot(b.x - sp.x, b.y - sp.y) < 24) ||
+          created.some((b) => Math.hypot(b.x - sp.x, b.y - sp.y) < 24);
+        if (hasNearby) continue;
+
+        const bridge = {
+          id: `f_${Date.now()}_${this.nextId++}`,
+          kind: 'point',
+          type: 'sym_bridge',
+          x: sp.x,
+          y: sp.y,
+          props: {
+            label: '',
+            rotation: sp.rotDeg,
+            length: sp.length,
+            width,
+            bend: sp.bend,
+            autoValleyBridge: true
+          }
+        };
+        this.features.push(bridge);
+        created.push(bridge);
+      }
     }
     return created;
   }
@@ -3117,6 +3215,43 @@ class VirtualMapApp {
     return best;
   }
 
+  _findBridgeRoadSnap(wpt) {
+    const maxDist = 24 / this.zoom;
+    let best = null;
+    let bestDist = maxDist;
+    for (let i = this.features.length - 1; i >= 0; i--) {
+      const f = this.features[i];
+      if (f.kind !== 'line' || !UNOPENED_ELIGIBLE_TYPES.has(f.type) || !f.points || f.points.length < 2) continue;
+      const pts = flattenCurvePoints(f.points, f.props?.smooth !== false, 16);
+      const cum = computeCumulativeArcLength(pts);
+      for (let k = 0; k < pts.length - 1; k++) {
+        const a = pts[k];
+        const b = pts[k + 1];
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const len2 = dx * dx + dy * dy;
+        if (len2 === 0) continue;
+        const tProj = Math.max(0, Math.min(1, ((wpt.x - a.x) * dx + (wpt.y - a.y) * dy) / len2));
+        const px = a.x + tProj * dx;
+        const py = a.y + tProj * dy;
+        const d = Math.hypot(wpt.x - px, wpt.y - py);
+        if (d < bestDist) {
+          bestDist = d;
+          const sHit = cum[k] + tProj * (cum[k + 1] - cum[k]);
+          const spanLen = Math.max(22, Number(this.draftProps?.length) || 28);
+          const sp = computeCurveBridgeSpan(pts, cum, sHit - spanLen * 0.5, sHit + spanLen * 0.5);
+          best = {
+            ...sp,
+            width: ROAD_DECK_WIDTHS[f.type] || 10,
+            color: '#0284c7',
+            feature: f
+          };
+        }
+      }
+    }
+    return best;
+  }
+
   _hitTestFeature(wx, wy) {
     const tol = 12 / this.zoom;
     // Check top-most first: labels -> points -> buildings -> lines (highest zLevel first) -> polygons
@@ -3125,12 +3260,15 @@ class VirtualMapApp {
       if (f.kind === 'label' || f.kind === 'point') {
         if (f.type === 'sym_bridge') {
           const { hl, hw } = getBridgeHalfSize(f);
+          const bend = Number(f.props?.bend) || 0;
           const dx = wx - f.x;
           const dy = wy - f.y;
           const rad = ((Number(f.props?.rotation) || 0) * Math.PI) / 180;
           const lx = dx * Math.cos(rad) + dy * Math.sin(rad);
           const ly = -dx * Math.sin(rad) + dy * Math.cos(rad);
-          if (Math.abs(lx) <= Math.max(12, hl + tol) && Math.abs(ly) <= Math.max(10, hw + tol)) return f;
+          const minY = -Math.max(10, hw + tol) + Math.min(0, bend);
+          const maxY = Math.max(10, hw + tol) + Math.max(0, bend);
+          if (Math.abs(lx) <= Math.max(12, hl + tol) && ly >= minY && ly <= maxY) return f;
         } else if (Math.hypot(f.x - wx, f.y - wy) <= tol + 10) {
           return f;
         }
@@ -3656,6 +3794,57 @@ function segmentIntersection(a1, a2, b1, b2) {
     return { x: a1.x + t * rx, y: a1.y + t * ry, t, u };
   }
   return null;
+}
+
+function computeCumulativeArcLength(pts) {
+  const cum = [0];
+  for (let i = 1; i < pts.length; i++) {
+    cum.push(cum[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y));
+  }
+  return cum;
+}
+
+function sampleDenseAtArcLength(dense, cum, target) {
+  const maxS = cum[cum.length - 1] || 0;
+  const clamped = Math.max(0, Math.min(maxS, target));
+  for (let i = 0; i < cum.length - 1; i++) {
+    if (clamped <= cum[i + 1] || i === cum.length - 2) {
+      const span = cum[i + 1] - cum[i];
+      const t = span > 1e-6 ? Math.max(0, Math.min(1, (clamped - cum[i]) / span)) : 0;
+      return {
+        x: dense[i].x + (dense[i + 1].x - dense[i].x) * t,
+        y: dense[i].y + (dense[i + 1].y - dense[i].y) * t
+      };
+    }
+  }
+  return { x: dense[dense.length - 1].x, y: dense[dense.length - 1].y };
+}
+
+function computeCurveBridgeSpan(dense, cum, sA, sB) {
+  const totalLen = cum[cum.length - 1] || 0;
+  const sa = Math.max(0, Math.min(totalLen, sA));
+  const sb = Math.max(0, Math.min(totalLen, sB));
+  const pA = sampleDenseAtArcLength(dense, cum, sa);
+  const pB = sampleDenseAtArcLength(dense, cum, sb);
+  const pMid = sampleDenseAtArcLength(dense, cum, (sa + sb) * 0.5);
+  const mx = (pA.x + pB.x) * 0.5;
+  const my = (pA.y + pB.y) * 0.5;
+  const cdx = pB.x - pA.x;
+  const cdy = pB.y - pA.y;
+  const chordLen = Math.max(8, Math.hypot(cdx, cdy));
+  let rotDeg = Math.round((Math.atan2(cdy, cdx) * 180) / Math.PI);
+  if (rotDeg > 180) rotDeg -= 360;
+  if (rotDeg < -180) rotDeg += 360;
+  const nx = -cdy / chordLen;
+  const ny = cdx / chordLen;
+  const bend = Math.round((pMid.x - mx) * nx + (pMid.y - my) * ny);
+  return {
+    x: Math.round(mx),
+    y: Math.round(my),
+    length: Math.max(18, Math.min(160, Math.round(chordLen))),
+    rotDeg,
+    bend
+  };
 }
 
 function sliceDenseByArcLength(dense, cum, sStart, sEnd) {
