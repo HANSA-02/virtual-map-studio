@@ -1,8 +1,8 @@
-import { CATEGORIES, SYMBOL_CATALOG, SYMBOL_MAP, SUBWAY_COLORS, UNOPENED_ELIGIBLE_TYPES, drawSymbolThumbnail } from './catalog.js?v=16';
+import { CATEGORIES, SYMBOL_CATALOG, SYMBOL_MAP, SUBWAY_COLORS, UNOPENED_ELIGIBLE_TYPES, drawSymbolThumbnail } from './catalog.js?v=17';
 import { TerrainEngine } from './terrain.js?v=9';
-import { renderMapScene, computeScaleBarInfo, flattenCurvePoints, getBuildingRotateHandle, getBridgeHalfSize, getBridgeResizeHandle, getBuildingResizeHandles, getBridgeBendHandle, getRoadShieldPose, getRoadLabelPose, getRoadLabelRotateHandle } from './renderer.js?v=16';
+import { renderMapScene, computeScaleBarInfo, flattenCurvePoints, getBuildingRotateHandle, getBridgeHalfSize, getBridgeResizeHandle, getBuildingResizeHandles, getBridgeBendHandle, getRoadShieldPose, getRoadLabelPose, getRoadLabelRotateHandle } from './renderer.js?v=17';
 import { buildSampleMap } from './sampleMap.js?v=3';
-import { getLang, setLang, t, getSymbolText } from './i18n.js?v=16';
+import { getLang, setLang, t, getSymbolText } from './i18n.js?v=17';
 import { BUILDING_SHAPES, findOverlappingBuildingCluster, mergeBuildings, isPointInBuilding } from './buildingGeometry.js?v=3';
 import { ROAD_GRADE_STANDARDS, ROAD_DECK_WIDTHS, evaluateRoadSegmentGrade, evaluateRoadGradeSpans, mergeBridgeSpans } from './grade.js?v=15';
 import {
@@ -76,6 +76,7 @@ class VirtualMapApp {
     this._bindEvents();
     this.applyLanguage(getLang());
     this._selectSymbolTool('road_national');
+    this.setSidebarCollapsed(window.innerWidth <= 640);
 
     // Initial fit after layout settles + keep canvas synced on viewport resize
     this._didInitialFit = false;
@@ -105,6 +106,10 @@ class VirtualMapApp {
     return {
       canvas: document.getElementById('map-canvas'),
       viewport: document.getElementById('canvas-viewport'),
+      sidebar: document.querySelector('.sidebar'),
+      btnToggleSidebar: document.getElementById('btn-toggle-sidebar'),
+      btnSidebarEdgeTab: document.getElementById('btn-sidebar-edge-tab'),
+      sidebarBackdrop: document.getElementById('sidebar-backdrop'),
       symbolGrid: document.getElementById('symbol-grid'),
       categoryTabs: document.getElementById('category-tabs'),
       descBody: document.getElementById('description-body'),
@@ -150,6 +155,11 @@ class VirtualMapApp {
     });
 
     // Top Toolbar
+    const toggleDrawer = () => this.setSidebarCollapsed(!this.sidebarCollapsed);
+    this.dom.btnToggleSidebar.addEventListener('click', toggleDrawer);
+    this.dom.btnSidebarEdgeTab.addEventListener('click', toggleDrawer);
+    this.dom.sidebarBackdrop.addEventListener('click', () => this.setSidebarCollapsed(true));
+
     document.getElementById('btn-new-blank').addEventListener('click', () => {
       this.pushHistory();
       this.cancelActiveDraw();
@@ -406,6 +416,69 @@ class VirtualMapApp {
       this.lastRightDragMoved = false;
     });
 
+    // Touch support for tablets & phones (1-finger draw/select, 2-finger pan/pinch-zoom)
+    let touchState = null;
+    canvas.addEventListener(
+      'touchstart',
+      (e) => {
+        if (e.touches.length === 1) {
+          const t0 = e.touches[0];
+          touchState = { mode: 'single', lastX: t0.clientX, lastY: t0.clientY };
+          this._onCanvasMouseDown({ button: 0, clientX: t0.clientX, clientY: t0.clientY, shiftKey: false, altKey: false });
+        } else if (e.touches.length === 2) {
+          e.preventDefault();
+          if (touchState?.mode === 'single') {
+            this.isBrushing = false;
+            this.dragState = null;
+          }
+          const [a, b] = [e.touches[0], e.touches[1]];
+          touchState = {
+            mode: 'pinch',
+            cx: (a.clientX + b.clientX) * 0.5,
+            cy: (a.clientY + b.clientY) * 0.5,
+            dist: Math.max(10, Math.hypot(b.clientX - a.clientX, b.clientY - a.clientY))
+          };
+        }
+      },
+      { passive: false }
+    );
+    canvas.addEventListener(
+      'touchmove',
+      (e) => {
+        e.preventDefault();
+        if (e.touches.length === 1 && touchState?.mode === 'single') {
+          const t0 = e.touches[0];
+          touchState.lastX = t0.clientX;
+          touchState.lastY = t0.clientY;
+          this._onWindowMouseMove({ clientX: t0.clientX, clientY: t0.clientY, shiftKey: false, altKey: false });
+        } else if (e.touches.length === 2 && touchState?.mode === 'pinch') {
+          const [a, b] = [e.touches[0], e.touches[1]];
+          const cx = (a.clientX + b.clientX) * 0.5;
+          const cy = (a.clientY + b.clientY) * 0.5;
+          const dist = Math.max(10, Math.hypot(b.clientX - a.clientX, b.clientY - a.clientY));
+          this.panX += cx - touchState.cx;
+          this.panY += cy - touchState.cy;
+          const rect = canvas.getBoundingClientRect();
+          const factor = Math.max(0.8, Math.min(1.25, dist / touchState.dist));
+          this.zoomAtPoint(cx - rect.left, cy - rect.top, factor);
+          touchState.cx = cx;
+          touchState.cy = cy;
+          touchState.dist = dist;
+          this._updateScrollbars();
+          this.render();
+        }
+      },
+      { passive: false }
+    );
+    const endTouch = (e) => {
+      if (e.touches.length === 0 && touchState?.mode === 'single') {
+        this._onWindowMouseUp({ button: 0, clientX: touchState.lastX, clientY: touchState.lastY });
+      }
+      if (e.touches.length === 0) touchState = null;
+    };
+    canvas.addEventListener('touchend', endTouch);
+    canvas.addEventListener('touchcancel', endTouch);
+
     window.addEventListener('keydown', (e) => this._onKeyDown(e));
     window.addEventListener('keyup', (e) => this._onKeyUp(e));
     window.addEventListener('resize', () => {
@@ -493,6 +566,22 @@ class VirtualMapApp {
       tile.addEventListener('click', () => this._selectSymbolTool(sym.id));
       grid.appendChild(tile);
     }
+  }
+
+  setSidebarCollapsed(collapsed) {
+    this.sidebarCollapsed = !!collapsed;
+    this.dom.sidebar.classList.toggle('collapsed', this.sidebarCollapsed);
+    this.dom.btnToggleSidebar.classList.toggle('active', !this.sidebarCollapsed);
+    this.dom.btnToggleSidebar.setAttribute('aria-expanded', String(!this.sidebarCollapsed));
+    this.dom.btnSidebarEdgeTab.textContent = this.sidebarCollapsed ? '▶' : '◀';
+    this.dom.sidebarBackdrop.classList.toggle('hidden', this.sidebarCollapsed);
+    const refreshCanvas = () => {
+      this._resizeCanvas();
+      this._syncViewportUI();
+      this.render();
+    };
+    requestAnimationFrame(refreshCanvas);
+    setTimeout(refreshCanvas, 230);
   }
 
   _selectSymbolTool(symbolId) {

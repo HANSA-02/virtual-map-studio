@@ -5,13 +5,14 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>가상 지도 제작기 — Korean Cartography Studio</title>
   <link rel="icon" type="image/svg+xml" href="assets/logo.svg" />
-  <link rel="stylesheet" href="css/styles.css?v=15" />
+  <link rel="stylesheet" href="css/styles.css?v=17" />
 </head>
 <body>
   <div id="app">
     <!-- Top Compact Toolbar -->
     <header class="topbar">
       <div class="topbar-left">
+        <button id="btn-toggle-sidebar" class="top-btn sidebar-toggle-btn active" aria-expanded="true" title="왼쪽 팔레트 열기/닫기">☰ <span data-i18n="togglePalette">팔레트</span></button>
         <div class="brand">
           <img src="assets/logo.svg" alt="Virtual Map Studio Logo" class="brand-logo" width="26" height="26" />
           <span class="brand-title" data-i18n="brandTitle">가상 지도 제작기</span>
@@ -168,6 +169,7 @@
           </div>
         </div>
       </aside>
+      <div id="sidebar-backdrop" class="sidebar-backdrop hidden"></div>
 
       <!-- Right Map Viewport with Top & Right Scrollbars and Bottom-Right Scale Bar -->
       <section class="canvas-workspace">
@@ -185,6 +187,7 @@
           <!-- Main Map Canvas Container -->
           <div class="canvas-viewport" id="canvas-viewport" data-drop-hint=".vrmap 파일을 놓아 불러오기">
             <canvas id="map-canvas"></canvas>
+            <button id="btn-sidebar-edge-tab" class="sidebar-edge-tab" title="팔레트 열기/닫기" aria-label="Toggle Palette">◀</button>
 
             <!-- Floating Drawing Status / Polyline Finish Prompt -->
             <div class="draw-hud hidden" id="draw-hud">
@@ -306,6 +309,6 @@
     </div>
   </div>
 
-  <script type="module" src="js/app.js?v=16"></script>
+  <script type="module" src="js/app.js?v=17"></script>
 </body>
 </html>
