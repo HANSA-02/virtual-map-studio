@@ -1,6 +1,6 @@
-// Localized User Manual content for Virtual Map Studio (Beta 0.1.0)
+// Localized User Manual content for Virtual Map Studio (Beta 0.1.1)
 
-export const APP_VERSION = 'Beta 0.1.0';
+export const APP_VERSION = 'Beta 0.1.1';
 
 const MANUAL_DATA = {
   ko: {
@@ -61,7 +61,9 @@ const MANUAL_DATA = {
         items: [
           { label: '다양한 건물 & 병합', text: '사각형, L자형, 원형, 타원형 등 다양한 건물을 배치하고, 배치 후에도 모서리·회전 핸들로 크기와 각도를 조절합니다. 겹쳐진 건물들은 선택 후 <b>Ctrl/Cmd + M</b> 또는 병합 버튼으로 하나의 복합 건물로 합칠 수 있습니다.' },
           { label: '노선 번호 & 기호 표기 선택', text: '설명란에서 노선 번호를 입력하고, <b>노선 기호 표기</b>에서 도로 성격에 맞는 방패 표지를 고를 수 있습니다.<br>• <b>국도</b>: 기본 / 일반국도(파란 타원) / <b>시·도(일반)</b><br>• <b>고속국도·편도고속</b>: 기본 / <b>시·도(자동차전용도로)</b> / <b>지방도(고속화도로)</b>' },
-          { label: '노선 마크 · 도로명 위치/회전', text: '캔버스에서 노선 마크(방패)나 도로명 텍스트를 직접 드래그해 원하는 위치로 옮길 수 있고, 도로명의 주황색 회전 핸들로 도로 각도에 맞춰 비스듬히 기울일 수 있습니다.' }
+          { label: '노선 마크 · 도로명 위치/회전/크기', text: '캔버스에서 노선 마크(방패)나 도로명 텍스트를 직접 드래그해 옮기고 주황색 핸들로 회전할 수 있으며, 설명란에서 <b>도로 기호 크기</b>와 <b>도로명 크기</b>도 자유롭게 조절할 수 있습니다.' },
+          { label: '자동 건물 생성 단지 & 시내도로', text: '<b>아파트단지(#c48b52) · 주택단지(#FFCC99) · 상업단지(#5357b5)</b> 영역을 그리면 지도 축척에 맞게 건물(주택단지는 도로 정렬)이 자동 생성됩니다. 설명란에서 영역 색상 끄기, <b>단지 내 시내도로</b> 켜기/끄기, <b>건물 다시 만들기</b>를 지원합니다.' },
+          { label: '공공기관 기호', text: '<b>우리나라</b> 탭에서 병원·우체국 외에도 <b>소방서 · 경찰서 · 도서관 · 정부기관</b> 기호를 배치할 수 있습니다.' }
         ]
       },
       {
@@ -152,7 +154,8 @@ const MANUAL_DATA = {
         items: [
           { label: 'Buildings & Merge', text: 'Draw rectangles, L-shapes, circles, or ellipses, resize/rotate after placement, and merge overlapping footprints via <b>Ctrl/Cmd + M</b>.' },
           { label: 'Route Shield Styles', text: 'Assign <b>City/Prov. (General)</b> to National Highways, or <b>City/Prov. (Motorway Only)</b> and <b>Provincial Expressway</b> shields to Expressways via <b>Route Shield Style</b>.' },
-          { label: 'Draggable Shields & Rotatable Labels', text: 'Drag route shields and road names directly on the canvas, and rotate road names with the orange handle to match curved roads.' }
+          { label: 'Draggable Shields & Label Sizing', text: 'Drag route shields and road names on the canvas, rotate road names with the orange handle, and adjust <b>Shield Scale</b> and <b>Road Name Size</b> in the Inspector.' },
+          { label: 'Auto-Building Districts & Streets', text: 'Draw <b>Apartment (#c48b52), Housing (#FFCC99), or Commercial (#5357b5)</b> zones to auto-generate scale-aware buildings (road-aligned villas) and optional internal streets, with zone tint toggles and one-click regeneration.' }
         ]
       },
       {
