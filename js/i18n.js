@@ -20,9 +20,9 @@ export function setLang(lang) {
 
 const UI = {
   ko: {
-    pageTitle: '가상 지도 제작기 — Korean Cartography Studio',
+    pageTitle: 'Virtual Map Studio',
     brandBadge: '지도',
-    brandTitle: '가상 지도 제작기',
+    brandTitle: 'Virtual Map Studio',
     togglePalette: '팔레트',
     newBlank: '새 백지도',
     loadSample: '예시 지도 불러오기',
@@ -236,7 +236,7 @@ const UI = {
     thumbLabelSample: '가나다'
   },
   en: {
-    pageTitle: 'Virtual Map Studio — Cartography Editor',
+    pageTitle: 'Virtual Map Studio',
     brandBadge: 'MAP',
     brandTitle: 'Virtual Map Studio',
     togglePalette: 'Palette',
@@ -452,9 +452,9 @@ const UI = {
     thumbLabelSample: 'ABC'
   },
   ja: {
-    pageTitle: '仮想地図スタジオ — Cartography Editor',
+    pageTitle: 'Virtual Map Studio',
     brandBadge: '地図',
-    brandTitle: '仮想地図スタジオ',
+    brandTitle: 'Virtual Map Studio',
     togglePalette: 'パレット',
     newBlank: '新しい白地図',
     loadSample: 'サンプル地図',

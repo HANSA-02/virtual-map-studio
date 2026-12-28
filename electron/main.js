@@ -27,7 +27,7 @@ function createWindow() {
     height: 900,
     minWidth: 1024,
     minHeight: 700,
-    title: '가상 지도 제작기 — Virtual Map Studio',
+    title: 'Virtual Map Studio',
     icon: path.join(__dirname, '..', 'build', 'icon.png'),
     webPreferences: {
       contextIsolation: true,
