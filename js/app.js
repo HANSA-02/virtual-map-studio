@@ -1,7 +1,7 @@
 import { CATEGORIES, SYMBOL_CATALOG, SYMBOL_MAP, SUBWAY_COLORS, UNOPENED_ELIGIBLE_TYPES, drawSymbolThumbnail } from './catalog.js?v=19';
 import { TerrainEngine } from './terrain.js?v=9';
 import { renderMapScene, computeScaleBarInfo, flattenCurvePoints, getBuildingRotateHandle, getBridgeHalfSize, getBridgeResizeHandle, getBuildingResizeHandles, getBridgeBendHandle, getRoadShieldPose, getRoadLabelPose, getRoadLabelRotateHandle } from './renderer.js?v=19';
-import { buildSampleMap } from './sampleMap.js?v=3';
+import { buildSampleMap } from './sampleMap.js?v=4';
 import { getLang, setLang, t, getSymbolText } from './i18n.js?v=19';
 import { renderManualModalContent } from './manualContent.js?v=19';
 import { BUILDING_SHAPES, findOverlappingBuildingCluster, mergeBuildings, isPointInBuilding } from './buildingGeometry.js?v=3';
