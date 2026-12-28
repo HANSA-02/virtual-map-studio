@@ -4,8 +4,8 @@
  * dynamic water/coastlines, buildings, zones, boundaries, symbols, and halo typography.
  */
 
-import { drawPointSymbol } from './catalog.js?v=23';
-import { t } from './i18n.js?v=23';
+import { drawPointSymbol } from './catalog.js?v=24';
+import { t } from './i18n.js?v=24';
 import { traceLocalBuildingPath } from './buildingGeometry.js?v=5';
 import { evaluateRoadGradeSpans } from './grade.js?v=15';
 
@@ -646,6 +646,13 @@ function drawZoneFeature(ctx, f, state = null) {
       ctx.lineWidth = 1.6;
       ctx.stroke();
       break;
+    case 'zone_park':
+      ctx.fillStyle = 'rgba(176, 224, 152, 0.44)';
+      ctx.fill();
+      ctx.strokeStyle = '#5c9c4a';
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+      break;
     case 'zone_wetland': {
       ctx.fillStyle = 'rgba(186, 230, 253, 0.35)';
       ctx.fill();
@@ -711,6 +718,60 @@ function drawZoneFeature(ctx, f, state = null) {
         ctx.stroke();
         break;
     }
+  }
+
+  // Always draw forest tree symbols clipped inside Neighborhood Park polygons
+  if (f.type === 'zone_park') {
+    ctx.save();
+    tracePolyline(ctx, f.points, false, true);
+    ctx.clip();
+    const xs = f.points.map((p) => p.x);
+    const ys = f.points.map((p) => p.y);
+    const minX = Math.min(...xs);
+    const maxX = Math.max(...xs);
+    const minY = Math.min(...ys);
+    const maxY = Math.max(...ys);
+    const stepX = 34;
+    const stepY = 28;
+    const startCol = Math.floor(minX / stepX);
+    const endCol = Math.ceil(maxX / stepX);
+    const startRow = Math.floor(minY / stepY);
+    const endRow = Math.ceil(maxY / stepY);
+
+    for (let row = startRow; row <= endRow; row++) {
+      for (let col = startCol; col <= endCol; col++) {
+        const h1 = Math.abs(Math.sin(col * 12.9898 + row * 78.233) * 43758.5453) % 1;
+        const h2 = Math.abs(Math.sin(col * 39.346 + row * 11.135) * 24634.6345) % 1;
+        if (h1 < 0.22) continue;
+        const tx = col * stepX + (row % 2 ? stepX * 0.5 : 0) + (h1 - 0.5) * 14;
+        const ty = row * stepY + (h2 - 0.5) * 10;
+
+        ctx.fillStyle = 'rgba(63, 125, 52, 0.55)';
+        ctx.strokeStyle = 'rgba(46, 98, 37, 0.65)';
+        ctx.lineWidth = 0.8;
+        if (h2 < 0.52) {
+          ctx.beginPath();
+          ctx.arc(tx, ty - 2.5, 4.2, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillRect(tx - 0.8, ty + 1.5, 1.6, 3.2);
+        } else {
+          ctx.beginPath();
+          ctx.moveTo(tx, ty - 7.2);
+          ctx.lineTo(tx + 4.3, ty - 0.8);
+          ctx.lineTo(tx + 1.8, ty - 0.8);
+          ctx.lineTo(tx + 4.8, ty + 3.2);
+          ctx.lineTo(tx - 4.8, ty + 3.2);
+          ctx.lineTo(tx - 1.8, ty - 0.8);
+          ctx.lineTo(tx - 4.3, ty - 0.8);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillRect(tx - 0.8, ty + 3.2, 1.6, 2.4);
+        }
+      }
+    }
+    ctx.restore();
   }
 
   ctx.setLineDash([]);

@@ -1,4 +1,4 @@
-import { t } from './i18n.js?v=23';
+import { t } from './i18n.js?v=24';
 
 /**
  * Korean Cartographic Symbol Catalog (우리나라 기호 · 공통 기호 · 세계 기호)
@@ -102,6 +102,16 @@ export const SYMBOL_CATALOG = [
     drawMode: 'polygon',
     defaultProps: { label: '', density: 'normal', buildingScale: 1, hideColor: false },
     description: '영역을 그리면 지도 축척과 주변 도로축에 맞춰 상가·오피스·복합 건물을 자동 배치합니다. 영역 색상(#5357b5) 끄기 및 재생성을 지원합니다.'
+  },
+  {
+    id: 'zone_park',
+    name: '근린공원 (숲 영역)',
+    shortName: '근린공원',
+    category: 'basic',
+    origin: '우리나라 기호',
+    drawMode: 'polygon',
+    defaultProps: { label: '근린공원', hideColor: false },
+    description: '녹색 공원 영역과 숲(수목) 기호가 함께 표기되는 일반 근린공원·도시 숲 구역을 그립니다.'
   },
   {
     id: 'zone_water',
@@ -498,6 +508,16 @@ export const SYMBOL_CATALOG = [
     drawMode: 'point',
     defaultProps: { label: '정부기관' },
     description: '공공기관, 행정·사법기관 및 공공청사 위치를 기둥 청사 기호로 표시합니다.'
+  },
+  {
+    id: 'sym_parking',
+    name: '주차장',
+    shortName: '주차장',
+    category: 'korea',
+    origin: '우리나라 기호',
+    drawMode: 'point',
+    defaultProps: { label: '주차장' },
+    description: '공영주차장·노외주차장·환승주차장 위치를 파란 원형 P 기호로 표시합니다.'
   },
   {
     id: 'sym_heritage',
@@ -1102,6 +1122,24 @@ function drawZonePreview(ctx, id, cx, cy, rx, ry) {
       ctx.fillRect(cx + 0.5, cy - 4.5, 5.5, 3);
       ctx.fillRect(cx - 4, cy + 0.8, 8, 3.6);
       break;
+    case 'zone_park':
+      ctx.fillStyle = 'rgba(176, 224, 152, 0.65)';
+      ctx.fill();
+      ctx.strokeStyle = '#5c9c4a';
+      ctx.lineWidth = 1.3;
+      ctx.stroke();
+      ctx.fillStyle = '#3f7d34';
+      [
+        [cx - 4.5, cy - 1.5],
+        [cx + 4.5, cy - 1.2],
+        [cx, cy + 2.2]
+      ].forEach(([tx, ty]) => {
+        ctx.beginPath();
+        ctx.arc(tx, ty - 1.5, 2.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillRect(tx - 0.5, ty + 0.4, 1, 2);
+      });
+      break;
     case 'zone_water':
       ctx.fillStyle = '#bce2f7';
       ctx.fill();
@@ -1500,6 +1538,21 @@ export function drawPointSymbol(ctx, id, x, y, scale = 1, rotationDeg = 0, props
       ctx.moveTo(-5.8, 5.1);
       ctx.lineTo(5.8, 5.1);
       ctx.stroke();
+      break;
+    }
+    case 'sym_parking': {
+      ctx.fillStyle = '#2563eb';
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.3;
+      ctx.beginPath();
+      ctx.arc(0, 0, 5.4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '800 7.6px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('P', 0.2, 0.5);
       break;
     }
     case 'sym_heritage': {
