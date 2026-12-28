@@ -1,8 +1,8 @@
-import { CATEGORIES, SYMBOL_CATALOG, SYMBOL_MAP, SUBWAY_COLORS, UNOPENED_ELIGIBLE_TYPES, drawSymbolThumbnail } from './catalog.js?v=5';
-import { TerrainEngine } from './terrain.js?v=3';
-import { renderMapScene, computeScaleBarInfo, flattenCurvePoints, getBuildingRotateHandle, getBridgeHalfSize, getBridgeResizeHandle } from './renderer.js?v=6';
+import { CATEGORIES, SYMBOL_CATALOG, SYMBOL_MAP, SUBWAY_COLORS, UNOPENED_ELIGIBLE_TYPES, drawSymbolThumbnail } from './catalog.js?v=8';
+import { TerrainEngine } from './terrain.js?v=8';
+import { renderMapScene, computeScaleBarInfo, flattenCurvePoints, getBuildingRotateHandle, getBridgeHalfSize, getBridgeResizeHandle } from './renderer.js?v=8';
 import { buildSampleMap } from './sampleMap.js?v=3';
-import { getLang, setLang, t, getSymbolText } from './i18n.js?v=5';
+import { getLang, setLang, t, getSymbolText } from './i18n.js?v=8';
 import { BUILDING_SHAPES, findOverlappingBuildingCluster, mergeBuildings, isPointInBuilding } from './buildingGeometry.js?v=3';
 import {
   detectExternalFileKind,
@@ -613,6 +613,17 @@ class VirtualMapApp {
         card.appendChild(form);
         if (UNOPENED_ELIGIBLE_TYPES.has(selectedFeature.type)) {
           card.appendChild(this._buildZOrderControl(selectedFeature));
+          if (selectedFeature.props?.tunnel && this._isSubRiverTunnel(selectedFeature)) {
+            const subBtn = document.createElement('button');
+            subBtn.type = 'button';
+            subBtn.className = 'prop-btn';
+            subBtn.textContent = t('convertToBridge');
+            subBtn.addEventListener('click', () => this.convertTunnelToBridge(selectedFeature));
+            const subRow = document.createElement('div');
+            subRow.className = 'prop-actions';
+            subRow.appendChild(subBtn);
+            card.appendChild(subRow);
+          }
         }
         card.appendChild(contRow);
       } else {
@@ -620,6 +631,17 @@ class VirtualMapApp {
       }
 
       if (selectedFeature.type === 'sym_bridge') {
+        if (this._findBridgeCrossingPair(selectedFeature)) {
+          const tunBtn = document.createElement('button');
+          tunBtn.type = 'button';
+          tunBtn.className = 'prop-btn';
+          tunBtn.textContent = t('convertToSubTunnel');
+          tunBtn.addEventListener('click', () => this.convertBridgeToSubRiverTunnel(selectedFeature));
+          const tunRow = document.createElement('div');
+          tunRow.className = 'prop-actions';
+          tunRow.appendChild(tunBtn);
+          card.appendChild(tunRow);
+        }
         const tip = document.createElement('p');
         tip.className = 'desc-text';
         tip.textContent = t('bridgeHandleTip');
@@ -2089,6 +2111,7 @@ class VirtualMapApp {
           f.props.unopened = !!this.activeDraw.unopened;
           f.props.tunnel = !!this.activeDraw.tunnel;
         }
+        this._autoPlaceRiverBridges(f);
         this.selectedId = f.id;
         this.selectedIds = [f.id];
         this._updateDescriptionPanel();
@@ -2109,6 +2132,7 @@ class VirtualMapApp {
           props
         };
         this.features.push(feat);
+        this._autoPlaceRiverBridges(feat);
         this.selectedId = feat.id;
         this.selectedIds = [feat.id];
         this._updateDescriptionPanel();
@@ -2135,12 +2159,260 @@ class VirtualMapApp {
         props
       };
       this.features.push(feat);
+      this._autoPlaceRiverBridges(feat);
       this.selectedId = feat.id;
       this.selectedIds = [feat.id];
       this._updateDescriptionPanel();
     }
     this.activeDraw = null;
     this.dom.drawHud.classList.add('hidden');
+    this.render();
+  }
+
+  _autoPlaceRiverBridges(targetFeature) {
+    if (!targetFeature || targetFeature.kind !== 'line' || !targetFeature.points?.length) return [];
+    const isWater = WATERWAY_TYPES.has(targetFeature.type);
+    const isRoad = UNOPENED_ELIGIBLE_TYPES.has(targetFeature.type) && !targetFeature.props?.tunnel;
+    if (!isWater && !isRoad) return [];
+
+    const pairs = [];
+    if (isRoad) {
+      for (const f of this.features) {
+        if (f.kind === 'line' && WATERWAY_TYPES.has(f.type) && f.points?.length >= 2) {
+          pairs.push([targetFeature, f]);
+        }
+      }
+    } else {
+      for (const f of this.features) {
+        if (f.kind === 'line' && UNOPENED_ELIGIBLE_TYPES.has(f.type) && !f.props?.tunnel && f.points?.length >= 2) {
+          pairs.push([f, targetFeature]);
+        }
+      }
+    }
+
+    const created = [];
+    for (const [road, water] of pairs) {
+      const roadPts = flattenCurvePoints(road.points, road.props?.smooth !== false, 14);
+      const waterPts = flattenCurvePoints(water.points, water.props?.smooth !== false, 14);
+
+      for (let i = 0; i < roadPts.length - 1; i++) {
+        const a1 = roadPts[i];
+        const a2 = roadPts[i + 1];
+        for (let j = 0; j < waterPts.length - 1; j++) {
+          const b1 = waterPts[j];
+          const b2 = waterPts[j + 1];
+          const hit = segmentIntersection(a1, a2, b1, b2);
+          if (!hit) continue;
+          if (this.terrain.sampleElevation(hit.x, hit.y) <= this.terrain.seaLevel) continue;
+
+          const hasNearby =
+            this.features.some((b) => b.type === 'sym_bridge' && Math.hypot(b.x - hit.x, b.y - hit.y) < 18) ||
+            created.some((b) => Math.hypot(b.x - hit.x, b.y - hit.y) < 18);
+          if (hasNearby) continue;
+
+          const roadAngle = Math.atan2(a2.y - a1.y, a2.x - a1.x);
+          const waterAngle = Math.atan2(b2.y - b1.y, b2.x - b1.x);
+          let rotDeg = Math.round((roadAngle * 180) / Math.PI);
+          if (rotDeg > 180) rotDeg -= 360;
+          if (rotDeg < -180) rotDeg += 360;
+
+          const sinTheta = Math.max(0.45, Math.abs(Math.sin(roadAngle - waterAngle)));
+          const waterW = water.type === 'river' ? (Number(water.props?.width) || 3) + 1.5 : 4;
+          const length = Math.max(18, Math.min(80, Math.round(waterW / sinTheta + 10)));
+          const width = ROAD_CROSSING_WIDTHS[road.type] || 8;
+
+          const bridge = {
+            id: `f_${Date.now()}_${this.nextId++}`,
+            kind: 'point',
+            type: 'sym_bridge',
+            x: Math.round(hit.x),
+            y: Math.round(hit.y),
+            props: {
+              label: '',
+              rotation: rotDeg,
+              length,
+              width,
+              crossingRoadId: road.id,
+              crossingWaterId: water.id
+            }
+          };
+          this.features.push(bridge);
+          created.push(bridge);
+        }
+      }
+    }
+    return created;
+  }
+
+  _findBridgeCrossingPair(bridge) {
+    if (!bridge || bridge.type !== 'sym_bridge') return null;
+    let road = bridge.props?.crossingRoadId
+      ? this.features.find((f) => f.id === bridge.props.crossingRoadId && !f.props?.tunnel && f.points?.length >= 2)
+      : null;
+    let water = bridge.props?.crossingWaterId
+      ? this.features.find((f) => f.id === bridge.props.crossingWaterId && WATERWAY_TYPES.has(f.type) && f.points?.length >= 2)
+      : null;
+
+    if (!road) {
+      let bestD = 22;
+      for (const f of this.features) {
+        if (f.kind !== 'line' || !UNOPENED_ELIGIBLE_TYPES.has(f.type) || f.props?.tunnel || !f.points?.length) continue;
+        const pts = flattenCurvePoints(f.points, f.props?.smooth !== false, 12);
+        for (let i = 0; i < pts.length - 1; i++) {
+          const d = pointToSegmentDist(bridge.x, bridge.y, pts[i], pts[i + 1]);
+          if (d < bestD) {
+            bestD = d;
+            road = f;
+          }
+        }
+      }
+    }
+    if (!water) {
+      let bestD = Math.max(24, Number(bridge.props?.length) || 22);
+      for (const f of this.features) {
+        if (f.kind !== 'line' || !WATERWAY_TYPES.has(f.type) || !f.points?.length) continue;
+        const pts = flattenCurvePoints(f.points, f.props?.smooth !== false, 12);
+        for (let i = 0; i < pts.length - 1; i++) {
+          const d = pointToSegmentDist(bridge.x, bridge.y, pts[i], pts[i + 1]);
+          if (d < bestD) {
+            bestD = d;
+            water = f;
+          }
+        }
+      }
+    }
+    return road && water ? { road, water } : null;
+  }
+
+  _isSubRiverTunnel(feature) {
+    if (!feature || feature.kind !== 'line' || !feature.props?.tunnel) return false;
+    if (feature.props.subRiverCrossing) return true;
+    const pts = flattenCurvePoints(feature.points, feature.props?.smooth !== false, 10);
+    for (const f of this.features) {
+      if (f.kind !== 'line' || !WATERWAY_TYPES.has(f.type) || !f.points?.length) continue;
+      const wpts = flattenCurvePoints(f.points, f.props?.smooth !== false, 10);
+      for (let i = 0; i < pts.length - 1; i++) {
+        for (let j = 0; j < wpts.length - 1; j++) {
+          if (segmentIntersection(pts[i], pts[i + 1], wpts[j], wpts[j + 1])) return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  convertBridgeToSubRiverTunnel(bridge) {
+    const pair = this._findBridgeCrossingPair(bridge);
+    if (!pair) return;
+    const { road, water } = pair;
+    const dense = flattenCurvePoints(road.points, road.props?.smooth !== false, 14);
+    if (dense.length < 2) return;
+
+    // Measure cumulative arc lengths & find closest point to bridge
+    const cum = [0];
+    for (let i = 1; i < dense.length; i++) {
+      cum.push(cum[i - 1] + Math.hypot(dense[i].x - dense[i - 1].x, dense[i].y - dense[i - 1].y));
+    }
+    const totalLen = cum[cum.length - 1];
+    let bestArc = totalLen * 0.5;
+    let bestDist = Infinity;
+    for (let i = 0; i < dense.length - 1; i++) {
+      const a = dense[i];
+      const b = dense[i + 1];
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const len2 = dx * dx + dy * dy;
+      const tProj = len2 > 0 ? Math.max(0, Math.min(1, ((bridge.x - a.x) * dx + (bridge.y - a.y) * dy) / len2)) : 0;
+      const px = a.x + tProj * dx;
+      const py = a.y + tProj * dy;
+      const d = Math.hypot(bridge.x - px, bridge.y - py);
+      if (d < bestDist) {
+        bestDist = d;
+        bestArc = cum[i] + tProj * (cum[i + 1] - cum[i]);
+      }
+    }
+
+    const halfSpan = Math.max(14, (Number(bridge.props?.length) || 22) * 0.5 + 6);
+    const sStart = Math.max(0, bestArc - halfSpan);
+    const sEnd = Math.min(totalLen, bestArc + halfSpan);
+    if (sEnd - sStart < 4) return;
+
+    this.pushHistory();
+
+    const segments = [];
+    if (sStart > 6) {
+      const pts = simplifyPolylinePts(sliceDenseByArcLength(dense, cum, 0, sStart), 0.9);
+      if (pts.length >= 2) {
+        segments.push({
+          id: `f_${Date.now()}_${this.nextId++}`,
+          kind: 'line',
+          type: road.type,
+          points: pts,
+          props: { ...(road.props || {}), tunnel: false }
+        });
+      }
+    }
+
+    const tunPts = simplifyPolylinePts(sliceDenseByArcLength(dense, cum, sStart, sEnd), 0.9);
+    const tunnelFeat = {
+      id: `f_${Date.now()}_${this.nextId++}`,
+      kind: 'line',
+      type: road.type,
+      points: tunPts,
+      props: {
+        ...(road.props || {}),
+        tunnel: true,
+        subRiverCrossing: true,
+        crossingWaterId: water.id,
+        label: bridge.props?.label || ''
+      }
+    };
+    segments.push(tunnelFeat);
+
+    if (totalLen - sEnd > 6) {
+      const pts = simplifyPolylinePts(sliceDenseByArcLength(dense, cum, sEnd, totalLen), 0.9);
+      if (pts.length >= 2) {
+        segments.push({
+          id: `f_${Date.now()}_${this.nextId++}`,
+          kind: 'line',
+          type: road.type,
+          points: pts,
+          props: { ...(road.props || {}), tunnel: false }
+        });
+      }
+    }
+
+    const nextFeatures = [];
+    for (const f of this.features) {
+      if (f.id === bridge.id) continue;
+      if (f.id === road.id) {
+        nextFeatures.push(...segments);
+      } else {
+        nextFeatures.push(f);
+      }
+    }
+    this.features = nextFeatures;
+    this.selectedId = tunnelFeat.id;
+    this.selectedIds = [tunnelFeat.id];
+    this._updateDescriptionPanel();
+    this.render();
+  }
+
+  convertTunnelToBridge(tunnelFeature) {
+    if (!tunnelFeature || tunnelFeature.kind !== 'line') return;
+    this.pushHistory();
+    if (!tunnelFeature.props) tunnelFeature.props = {};
+    const savedLabel = tunnelFeature.props.subRiverCrossing ? (tunnelFeature.props.label || '') : '';
+    tunnelFeature.props.tunnel = false;
+    delete tunnelFeature.props.subRiverCrossing;
+    if (savedLabel) tunnelFeature.props.label = '';
+
+    const created = this._autoPlaceRiverBridges(tunnelFeature);
+    if (created.length > 0 && savedLabel) {
+      created[0].props.label = savedLabel;
+    }
+    this.selectedId = created[0]?.id || tunnelFeature.id;
+    this.selectedIds = [this.selectedId];
+    this._updateDescriptionPanel();
     this.render();
   }
 
@@ -2757,6 +3029,82 @@ class VirtualMapApp {
     );
     ctx.restore();
   }
+}
+
+const WATERWAY_TYPES = new Set(['river', 'canal']);
+const ROAD_CROSSING_WIDTHS = {
+  road_expressway: 12,
+  road_national: 9.5,
+  road_local: 7.5,
+  road_major: 5.5,
+  rail_hsr: 6,
+  rail_double: 5.5,
+  rail_single: 5,
+  rail_subway: 6
+};
+
+function segmentIntersection(a1, a2, b1, b2) {
+  const rx = a2.x - a1.x;
+  const ry = a2.y - a1.y;
+  const sx = b2.x - b1.x;
+  const sy = b2.y - b1.y;
+  const denom = rx * sy - ry * sx;
+  if (Math.abs(denom) < 1e-6) return null;
+  const qpx = b1.x - a1.x;
+  const qpy = b1.y - a1.y;
+  const t = (qpx * sy - qpy * sx) / denom;
+  const u = (qpx * ry - qpy * rx) / denom;
+  if (t >= 0 && t <= 1 && u >= 0 && u <= 1) {
+    return { x: a1.x + t * rx, y: a1.y + t * ry, t, u };
+  }
+  return null;
+}
+
+function sliceDenseByArcLength(dense, cum, sStart, sEnd) {
+  const out = [];
+  const sampleAt = (target) => {
+    for (let i = 0; i < cum.length - 1; i++) {
+      if (target <= cum[i + 1] || i === cum.length - 2) {
+        const span = cum[i + 1] - cum[i];
+        const t = span > 1e-6 ? Math.max(0, Math.min(1, (target - cum[i]) / span)) : 0;
+        return {
+          x: Math.round(dense[i].x + (dense[i + 1].x - dense[i].x) * t),
+          y: Math.round(dense[i].y + (dense[i + 1].y - dense[i].y) * t)
+        };
+      }
+    }
+    return { x: Math.round(dense[dense.length - 1].x), y: Math.round(dense[dense.length - 1].y) };
+  };
+
+  out.push(sampleAt(sStart));
+  for (let i = 1; i < dense.length - 1; i++) {
+    if (cum[i] > sStart + 1 && cum[i] < sEnd - 1) {
+      out.push({ x: Math.round(dense[i].x), y: Math.round(dense[i].y) });
+    }
+  }
+  out.push(sampleAt(sEnd));
+  return out;
+}
+
+function simplifyPolylinePts(pts, tol = 0.9) {
+  if (pts.length <= 2) return pts;
+  let maxD = 0;
+  let idx = 0;
+  const a = pts[0];
+  const b = pts[pts.length - 1];
+  for (let i = 1; i < pts.length - 1; i++) {
+    const d = pointToSegmentDist(pts[i].x, pts[i].y, a, b);
+    if (d > maxD) {
+      maxD = d;
+      idx = i;
+    }
+  }
+  if (maxD > tol) {
+    const left = simplifyPolylinePts(pts.slice(0, idx + 1), tol);
+    const right = simplifyPolylinePts(pts.slice(idx), tol);
+    return [...left.slice(0, -1), ...right];
+  }
+  return [a, b];
 }
 
 function pointToSegmentDist(px, py, a, b) {

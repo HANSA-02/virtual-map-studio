@@ -15,6 +15,7 @@ export class TerrainEngine {
     this.coastlines = [];
     this.contours = [];
     this.waterCanvas = document.createElement('canvas');
+    this.seaMaskCanvas = document.createElement('canvas');
     this.dirty = true;
 
     this._initGrid(widthKm, heightKm);
@@ -36,6 +37,8 @@ export class TerrainEngine {
 
     this.waterCanvas.width = Math.max(80, Math.round(this.worldW / 5));
     this.waterCanvas.height = Math.max(80, Math.round(this.worldH / 5));
+    this.seaMaskCanvas.width = Math.max(160, Math.min(1000, Math.round(this.worldW / 2)));
+    this.seaMaskCanvas.height = Math.max(120, Math.min(1000, Math.round(this.worldH / 2)));
   }
 
   /**
@@ -336,6 +339,23 @@ export class TerrainEngine {
       }
     }
     ctx.putImageData(img, 0, 0);
+
+    // High-res binary sea mask for crisp river-mouth clipping at coastlines
+    const mw = this.seaMaskCanvas.width;
+    const mh = this.seaMaskCanvas.height;
+    const mctx = this.seaMaskCanvas.getContext('2d');
+    const mimg = mctx.createImageData(mw, mh);
+    const mdata = mimg.data;
+    for (let py = 0; py < mh; py++) {
+      const wy = (py / (mh - 1)) * this.worldH;
+      for (let px = 0; px < mw; px++) {
+        const wx = (px / (mw - 1)) * this.worldW;
+        if (this.sampleElevation(wx, wy) <= sea) {
+          mdata[(py * mw + px) * 4 + 3] = 255;
+        }
+      }
+    }
+    mctx.putImageData(mimg, 0, 0);
   }
 
   _extractLevelPolylines(level) {

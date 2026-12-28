@@ -4,8 +4,8 @@
  * dynamic water/coastlines, buildings, zones, boundaries, symbols, and halo typography.
  */
 
-import { drawPointSymbol } from './catalog.js?v=5';
-import { t } from './i18n.js?v=5';
+import { drawPointSymbol } from './catalog.js?v=8';
+import { t } from './i18n.js?v=8';
 import { traceLocalBuildingPath } from './buildingGeometry.js?v=5';
 
 const ROAD_HIERARCHY = {
@@ -235,13 +235,9 @@ export function renderMapScene(ctx, state, viewportInfo) {
     }
   }
 
-  // 5. Rivers & Canals (하천 · 운하)
+  // 5. Rivers & Canals (하천 · 운하 - 해안선을 만나는 구간은 바다 밖으로 삐져나오지 않도록 자동 클리핑)
   if (layers.terrain) {
-    for (const f of features) {
-      if (f.type === 'river' || f.type === 'canal') {
-        drawWaterway(ctx, f);
-      }
-    }
+    drawAllWaterways(ctx, features, terrain, viewportInfo);
   }
 
   // 6. Buildings (건물 · 단지)
@@ -699,7 +695,9 @@ function drawZoneFeature(ctx, f) {
   ctx.restore();
 }
 
-function drawWaterway(ctx, f) {
+let _waterwayScratch = null;
+
+function drawWaterwayStroke(ctx, f) {
   if (!f.points || f.points.length < 2) return;
   ctx.save();
   const w = Number(f.props?.width) || 3;
@@ -707,7 +705,6 @@ function drawWaterway(ctx, f) {
   ctx.lineCap = 'round';
 
   if (f.type === 'river') {
-    // Crisp dark river bank + light sky-blue core for wider rivers
     if (w >= 4) {
       ctx.strokeStyle = '#2d6fa6';
       ctx.lineWidth = w + 1.4;
@@ -739,12 +736,65 @@ function drawWaterway(ctx, f) {
     }
     ctx.stroke();
   }
-
-  if (f.props?.label) {
-    const mid = getPolylineMidpoint(f.points);
-    drawHaloText(ctx, f.props.label, mid.x, mid.y - 10, '#16669c', 11.5, 'italic 600');
-  }
   ctx.restore();
+}
+
+function drawAllWaterways(ctx, features, terrain, viewportInfo) {
+  const waterways = features.filter((f) => (f.type === 'river' || f.type === 'canal') && f.points?.length >= 2);
+  if (waterways.length === 0) return;
+
+  const hasCoastMask =
+    typeof document !== 'undefined' &&
+    terrain?.coastlines?.length > 0 &&
+    terrain?.seaMaskCanvas &&
+    ctx.canvas;
+
+  if (hasCoastMask) {
+    const cw = Math.max(1, ctx.canvas.width);
+    const ch = Math.max(1, ctx.canvas.height);
+    if (!_waterwayScratch) _waterwayScratch = document.createElement('canvas');
+    if (_waterwayScratch.width !== cw || _waterwayScratch.height !== ch) {
+      _waterwayScratch.width = cw;
+      _waterwayScratch.height = ch;
+    }
+    const sctx = _waterwayScratch.getContext('2d');
+    const m = typeof ctx.getTransform === 'function' ? ctx.getTransform() : null;
+    sctx.save();
+    sctx.setTransform(1, 0, 0, 1, 0, 0);
+    sctx.clearRect(0, 0, cw, ch);
+    if (m) {
+      sctx.setTransform(m.a, m.b, m.c, m.d, m.e, m.f);
+    } else {
+      const { panX, panY, zoom } = viewportInfo;
+      sctx.translate(panX, panY);
+      sctx.scale(zoom, zoom);
+    }
+
+    for (const f of waterways) {
+      drawWaterwayStroke(sctx, f);
+    }
+
+    // Clip off any river pixels extending past the coastline into sea/water
+    sctx.globalCompositeOperation = 'destination-out';
+    sctx.drawImage(terrain.seaMaskCanvas, 0, 0, terrain.worldW, terrain.worldH);
+    sctx.restore();
+
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.drawImage(_waterwayScratch, 0, 0);
+    ctx.restore();
+  } else {
+    for (const f of waterways) {
+      drawWaterwayStroke(ctx, f);
+    }
+  }
+
+  for (const f of waterways) {
+    if (f.props?.label) {
+      const mid = getPolylineMidpoint(f.points);
+      drawHaloText(ctx, f.props.label, mid.x, mid.y - 10, '#16669c', 11.5, 'italic 600');
+    }
+  }
 }
 
 function drawBuildingFeature(ctx, f) {
