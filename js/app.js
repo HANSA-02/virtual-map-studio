@@ -1,8 +1,8 @@
-import { CATEGORIES, SYMBOL_CATALOG, SYMBOL_MAP, SUBWAY_COLORS, UNOPENED_ELIGIBLE_TYPES, drawSymbolThumbnail } from './catalog.js?v=17';
+import { CATEGORIES, SYMBOL_CATALOG, SYMBOL_MAP, SUBWAY_COLORS, UNOPENED_ELIGIBLE_TYPES, drawSymbolThumbnail } from './catalog.js?v=18';
 import { TerrainEngine } from './terrain.js?v=9';
-import { renderMapScene, computeScaleBarInfo, flattenCurvePoints, getBuildingRotateHandle, getBridgeHalfSize, getBridgeResizeHandle, getBuildingResizeHandles, getBridgeBendHandle, getRoadShieldPose, getRoadLabelPose, getRoadLabelRotateHandle } from './renderer.js?v=17';
+import { renderMapScene, computeScaleBarInfo, flattenCurvePoints, getBuildingRotateHandle, getBridgeHalfSize, getBridgeResizeHandle, getBuildingResizeHandles, getBridgeBendHandle, getRoadShieldPose, getRoadLabelPose, getRoadLabelRotateHandle } from './renderer.js?v=18';
 import { buildSampleMap } from './sampleMap.js?v=3';
-import { getLang, setLang, t, getSymbolText } from './i18n.js?v=17';
+import { getLang, setLang, t, getSymbolText } from './i18n.js?v=18';
 import { BUILDING_SHAPES, findOverlappingBuildingCluster, mergeBuildings, isPointInBuilding } from './buildingGeometry.js?v=3';
 import { ROAD_GRADE_STANDARDS, ROAD_DECK_WIDTHS, evaluateRoadSegmentGrade, evaluateRoadGradeSpans, mergeBridgeSpans } from './grade.js?v=15';
 import {
@@ -1146,6 +1146,32 @@ class VirtualMapApp {
 
     if (typeId === 'road_expressway' || typeId === 'road_expressway_oneway' || typeId === 'road_national' || typeId === 'road_local') {
       addTextRow(t('propRouteNo'), 'routeNo', t('propRoutePlaceholder'));
+
+      const shieldRow = document.createElement('div');
+      shieldRow.className = 'prop-row';
+      shieldRow.innerHTML = `<label>${t('propShieldStyle')}</label>`;
+      const shieldSel = document.createElement('select');
+      const shieldOpts = [['auto', t('shieldAuto')]];
+      if (typeId === 'road_expressway' || typeId === 'road_expressway_oneway') {
+        shieldOpts.push(['city_express', t('shieldCityExpress')]);
+        shieldOpts.push(['local_express', t('shieldLocalExpress')]);
+      } else if (typeId === 'road_national') {
+        shieldOpts.push(['national_oval', t('shieldNationalOval')]);
+        shieldOpts.push(['city_normal', t('shieldCityNormal')]);
+      } else {
+        shieldOpts.push(['local_express', t('shieldLocalExpress')]);
+        shieldOpts.push(['city_normal', t('shieldCityNormal')]);
+      }
+      shieldOpts.forEach(([val, txt]) => {
+        const opt = document.createElement('option');
+        opt.value = val;
+        opt.textContent = txt;
+        if ((props.shieldStyle || 'auto') === val) opt.selected = true;
+        shieldSel.appendChild(opt);
+      });
+      shieldSel.addEventListener('change', (e) => onChange('shieldStyle', e.target.value));
+      shieldRow.appendChild(shieldSel);
+      form.appendChild(shieldRow);
     }
 
     if (selectedFeature && selectedFeature.kind === 'line' && UNOPENED_ELIGIBLE_TYPES.has(typeId)) {

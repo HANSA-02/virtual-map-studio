@@ -4,8 +4,8 @@
  * dynamic water/coastlines, buildings, zones, boundaries, symbols, and halo typography.
  */
 
-import { drawPointSymbol } from './catalog.js?v=17';
-import { t } from './i18n.js?v=17';
+import { drawPointSymbol } from './catalog.js?v=18';
+import { t } from './i18n.js?v=18';
 import { traceLocalBuildingPath } from './buildingGeometry.js?v=5';
 import { evaluateRoadGradeSpans } from './grade.js?v=15';
 
@@ -931,7 +931,7 @@ function drawAllTunnels(ctx, features) {
 
     if (f.props?.routeNo && st) {
       const sp = getRoadShieldPose(f);
-      drawRouteShield(ctx, f.type, String(f.props.routeNo), sp.x, sp.y);
+      drawRouteShield(ctx, f.type, String(f.props.routeNo), sp.x, sp.y, f.props?.shieldStyle);
     }
     if (f.props?.label) {
       drawRoadNameText(ctx, f, '#1e293b', 11.5, '700');
@@ -1190,7 +1190,7 @@ function drawSurfaceTransportation(ctx, features) {
         const label = r.props?.label;
         if (routeNo) {
           const sp = getRoadShieldPose(r);
-          drawRouteShield(ctx, r.type, String(routeNo), sp.x, sp.y);
+          drawRouteShield(ctx, r.type, String(routeNo), sp.x, sp.y, r.props?.shieldStyle);
         }
         if (label) {
           drawRoadNameText(ctx, r, '#334155', 11, '600');
@@ -1210,14 +1210,36 @@ function drawSurfaceTransportation(ctx, features) {
   }
 }
 
-function drawRouteShield(ctx, roadType, code, x, y) {
+export function resolveShieldStyle(roadType, shieldStyle) {
+  if (shieldStyle && shieldStyle !== 'auto') return shieldStyle;
+  if (roadType === 'road_expressway' || roadType === 'road_expressway_oneway') return 'expressway';
+  if (roadType === 'road_national') return 'national';
+  return 'local';
+}
+
+function octagonPath(ctx, x, y, w, h, cut) {
+  const c = Math.min(cut, w * 0.35, h * 0.35);
+  ctx.beginPath();
+  ctx.moveTo(x + c, y);
+  ctx.lineTo(x + w - c, y);
+  ctx.lineTo(x + w, y + c);
+  ctx.lineTo(x + w, y + h - c);
+  ctx.lineTo(x + w - c, y + h);
+  ctx.lineTo(x + c, y + h);
+  ctx.lineTo(x, y + h - c);
+  ctx.lineTo(x, y + c);
+  ctx.closePath();
+}
+
+export function drawRouteShield(ctx, roadType, code, x, y, shieldStyle = 'auto') {
+  const style = resolveShieldStyle(roadType, shieldStyle);
   ctx.save();
   ctx.translate(x, y);
   ctx.font = 'bold 10px sans-serif';
-  const tw = Math.max(18, ctx.measureText(code).width + 8);
+  const tw = Math.max(19, ctx.measureText(code).width + 8);
   const th = 14;
 
-  if (roadType === 'road_expressway' || roadType === 'road_expressway_oneway') {
+  if (style === 'expressway') {
     // Classic red-top / blue-bottom expressway shield
     ctx.fillStyle = '#1d4ed8';
     ctx.strokeStyle = '#ffffff';
@@ -1229,8 +1251,77 @@ function drawRouteShield(ctx, roadType, code, x, y) {
     roundRect(ctx, -tw / 2, -th / 2, tw, 4.5, 2);
     ctx.fill();
     ctx.fillStyle = '#ffffff';
-  } else if (roadType === 'road_national') {
-    // Classic Korean yellow/blue oval-rect shield like 315 in Image 2
+  } else if (style === 'city_express') {
+    // Si/Do Motorway-only road: chamfered octagon with red header band, white body, blue border & digits
+    const ow = Math.max(22, tw + 2);
+    const oh = 17;
+    const cut = 4.2;
+    octagonPath(ctx, -ow / 2, -oh / 2, ow, oh, cut);
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.92)';
+    ctx.lineWidth = 2.8;
+    ctx.stroke();
+    ctx.save();
+    octagonPath(ctx, -ow / 2, -oh / 2, ow, oh, cut);
+    ctx.clip();
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(-ow / 2, -oh / 2, ow, oh);
+    ctx.fillStyle = '#dc2626';
+    ctx.fillRect(-ow / 2, -oh / 2, ow, 4.3);
+    ctx.restore();
+    octagonPath(ctx, -ow / 2, -oh / 2, ow, oh, cut);
+    ctx.strokeStyle = '#1d4ed8';
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+    ctx.font = 'bold 9.5px sans-serif';
+    ctx.fillStyle = '#1d4ed8';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(code, 0, 2);
+    ctx.restore();
+    return;
+  } else if (style === 'city_normal') {
+    // Si/Do General road: chamfered white octagon with blue outline & blue digits
+    const ow = Math.max(22, tw + 2);
+    const oh = 16;
+    const cut = 4.2;
+    octagonPath(ctx, -ow / 2, -oh / 2, ow, oh, cut);
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.92)';
+    ctx.lineWidth = 2.8;
+    ctx.stroke();
+    ctx.fillStyle = '#ffffff';
+    ctx.fill();
+    ctx.strokeStyle = '#1d4ed8';
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+    ctx.fillStyle = '#1d4ed8';
+  } else if (style === 'local_express') {
+    // Local Highway / Expressway: yellow rect with crisp white frame & dark green digits
+    const lw = Math.max(21, tw + 2);
+    const lh = 15;
+    roundRect(ctx, -lw / 2, -lh / 2, lw, lh, 2);
+    ctx.strokeStyle = 'rgba(15, 23, 42, 0.2)';
+    ctx.lineWidth = 3.2;
+    ctx.stroke();
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 2.2;
+    ctx.stroke();
+    ctx.fillStyle = '#facc15';
+    ctx.fill();
+    ctx.fillStyle = '#15803d';
+  } else if (style === 'national_oval') {
+    // Modern Korean National Highway blue oval shield
+    const rx = Math.max(12, tw * 0.56);
+    const ry = 8;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 2.2;
+    ctx.stroke();
+    ctx.fillStyle = '#0369a1';
+    ctx.fill();
+    ctx.fillStyle = '#ffffff';
+  } else if (style === 'national') {
+    // Classic Korean yellow/blue rect shield like 315 in Image 2
     ctx.fillStyle = '#facc15';
     ctx.strokeStyle = '#1e3a8a';
     ctx.lineWidth = 1.4;
@@ -1574,8 +1665,9 @@ function drawHaloText(ctx, text, x, y, color = '#111827', size = 12, weight = '6
 
 export function getRoadShieldPose(f) {
   const code = String(f?.props?.routeNo || '');
-  const w = Math.max(20, code.length * 8 + 10);
-  const h = 16;
+  const style = resolveShieldStyle(f?.type, f?.props?.shieldStyle);
+  const w = Math.max(22, code.length * 8 + 12);
+  const h = style === 'city_express' || style === 'city_normal' ? 18 : 16;
   if (f?.props?.shieldPos && Number.isFinite(Number(f.props.shieldPos.x)) && Number.isFinite(Number(f.props.shieldPos.y))) {
     return { x: Number(f.props.shieldPos.x), y: Number(f.props.shieldPos.y), w, h };
   }
