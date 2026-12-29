@@ -1417,6 +1417,10 @@ input, select, textarea {
   grid-template-columns: 1fr 1fr 1fr;
 }
 
+.segmented-toggle.cols-4 {
+  grid-template-columns: repeat(4, 1fr);
+}
+
 /* External Import Modal */
 .modal-backdrop {
   position: fixed;

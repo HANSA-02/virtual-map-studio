@@ -1,11 +1,11 @@
-import { CATEGORIES, SYMBOL_CATALOG, SYMBOL_MAP, SUBWAY_COLORS, UNOPENED_ELIGIBLE_TYPES, drawSymbolThumbnail } from './catalog.js?v=25';
+import { CATEGORIES, SYMBOL_CATALOG, SYMBOL_MAP, SUBWAY_COLORS, UNOPENED_ELIGIBLE_TYPES, drawSymbolThumbnail } from './catalog.js?v=26';
 import { TerrainEngine } from './terrain.js?v=9';
-import { renderMapScene, computeScaleBarInfo, flattenCurvePoints, getBuildingRotateHandle, getBridgeHalfSize, getBridgeResizeHandle, getBuildingResizeHandles, getBridgeBendHandle, getRoadShieldPose, getRoadLabelPose, getRoadLabelRotateHandle } from './renderer.js?v=25';
+import { renderMapScene, computeScaleBarInfo, flattenCurvePoints, getBuildingRotateHandle, getBridgeHalfSize, getBridgeResizeHandle, getBuildingResizeHandles, getBridgeBendHandle, getRoadShieldPose, getRoadLabelPose, getRoadLabelRotateHandle } from './renderer.js?v=26';
 import { buildSampleMap } from './sampleMap.js?v=4';
-import { getLang, setLang, t, getSymbolText } from './i18n.js?v=25';
+import { getLang, setLang, t, getSymbolText } from './i18n.js?v=26';
 import { renderManualModalContent } from './manualContent.js?v=20';
 import { BUILDING_SHAPES, findOverlappingBuildingCluster, mergeBuildings, isPointInBuilding } from './buildingGeometry.js?v=3';
-import { AUTO_BUILDING_ZONE_TYPES, generateZoneContent } from './zoneGenerator.js?v=4';
+import { AUTO_BUILDING_ZONE_TYPES, generateZoneContent } from './zoneGenerator.js?v=7';
 import { ROAD_GRADE_STANDARDS, ROAD_DECK_WIDTHS, evaluateRoadSegmentGrade, evaluateRoadGradeSpans, mergeBridgeSpans } from './grade.js?v=16';
 import {
   detectExternalFileKind,
@@ -653,6 +653,8 @@ class VirtualMapApp {
 
   _selectSymbolTool(symbolId) {
     this.cancelActiveDraw();
+    this.selectedId = null;
+    this.selectedIds = [];
     this.activeTool = symbolId;
     const sym = SYMBOL_MAP[symbolId];
     this.draftProps = sym ? { ...(sym.defaultProps || {}) } : {};
@@ -1564,12 +1566,13 @@ class VirtualMapApp {
       densRow.className = 'prop-row';
       densRow.innerHTML = `<label>${t('propZoneDensity')}</label>`;
       const dSeg = document.createElement('div');
-      dSeg.className = 'segmented-toggle cols-3';
+      dSeg.className = 'segmented-toggle cols-4';
       const curDens = props.density || 'normal';
       [
         ['sparse', 'densitySparse'],
         ['normal', 'densityNormal'],
-        ['dense', 'densityDense']
+        ['dense', 'densityDense'],
+        ['overdense', 'densityOverdense']
       ].forEach(([val, k]) => {
         const b = document.createElement('button');
         b.type = 'button';
