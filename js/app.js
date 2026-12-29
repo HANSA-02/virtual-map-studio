@@ -1,9 +1,9 @@
 import { CATEGORIES, SYMBOL_CATALOG, SYMBOL_MAP, SUBWAY_COLORS, UNOPENED_ELIGIBLE_TYPES, drawSymbolThumbnail } from './catalog.js?v=26';
-import { TerrainEngine } from './terrain.js?v=9';
-import { renderMapScene, computeScaleBarInfo, flattenCurvePoints, getBuildingRotateHandle, getBridgeHalfSize, getBridgeResizeHandle, getBuildingResizeHandles, getBridgeBendHandle, getRoadShieldPose, getRoadLabelPose, getRoadLabelRotateHandle } from './renderer.js?v=27';
+import { TerrainEngine } from './terrain.js?v=10';
+import { renderMapScene, computeScaleBarInfo, flattenCurvePoints, getBuildingRotateHandle, getBridgeHalfSize, getBridgeResizeHandle, getBuildingResizeHandles, getBridgeBendHandle, getRoadShieldPose, getRoadLabelPose, getRoadLabelRotateHandle } from './renderer.js?v=28';
 import { buildSampleMap } from './sampleMap.js?v=4';
-import { getLang, setLang, t, getSymbolText } from './i18n.js?v=27';
-import { renderManualModalContent } from './manualContent.js?v=21';
+import { getLang, setLang, t, getSymbolText } from './i18n.js?v=28';
+import { renderManualModalContent } from './manualContent.js?v=22';
 import { BUILDING_SHAPES, findOverlappingBuildingCluster, mergeBuildings, isPointInBuilding } from './buildingGeometry.js?v=3';
 import { AUTO_BUILDING_ZONE_TYPES, generateZoneContent } from './zoneGenerator.js?v=7';
 import { ROAD_GRADE_STANDARDS, ROAD_DECK_WIDTHS, evaluateRoadSegmentGrade, evaluateRoadGradeSpans, mergeBridgeSpans } from './grade.js?v=17';
@@ -388,9 +388,22 @@ class VirtualMapApp {
     document.getElementById('btn-contour-up').addEventListener('click', () => this._selectModeTool('terrain-up'));
     document.getElementById('btn-contour-down').addEventListener('click', () => this._selectModeTool('terrain-down'));
 
+    const biomeEl = document.getElementById('select-terrain-biome');
+    if (biomeEl) {
+      biomeEl.value = this.terrain.biome || 'temperate';
+      biomeEl.addEventListener('change', (e) => {
+        this.pushHistory();
+        const nextBiome = e.target.value || 'temperate';
+        this.terrain.generateNaturalTerrain(Math.floor(Math.random() * 100000), nextBiome);
+        this._updateTerrainReadout();
+        this.render();
+      });
+    }
+
     document.getElementById('btn-gen-terrain').addEventListener('click', () => {
       this.pushHistory();
-      this.terrain.generateNaturalTerrain();
+      const selectedBiome = biomeEl ? biomeEl.value : this.terrain.biome || 'temperate';
+      this.terrain.generateNaturalTerrain(Math.floor(Math.random() * 100000), selectedBiome);
       this._updateTerrainReadout();
       this.render();
     });
@@ -4201,6 +4214,7 @@ class VirtualMapApp {
       heightKm: this.terrain.heightKm,
       seaLevel: this.terrain.seaLevel,
       seaLevelStep: this.seaLevelStep,
+      biome: this.terrain.biome,
       contourInterval: this.terrain.contourInterval,
       gridCols: this.terrain.gridCols,
       gridRows: this.terrain.gridRows,
@@ -4260,13 +4274,18 @@ class VirtualMapApp {
           heightKm: hKm,
           heights: new Float32Array(data.heights),
           seaLevel: Number(data.seaLevel) || 0,
-          contourInterval: Number(data.contourInterval) || 10
+          contourInterval: Number(data.contourInterval) || 10,
+          biome: data.biome || 'temperate'
         });
       } else {
         this.terrain.seaLevel = Number(data.seaLevel) || 0;
         this.terrain.contourInterval = Number(data.contourInterval) || 10;
+        this.terrain.biome = data.biome || 'temperate';
         this.terrain.dirty = true;
       }
+
+      const biomeEl = document.getElementById('select-terrain-biome');
+      if (biomeEl) biomeEl.value = this.terrain.biome || 'temperate';
 
       this.features = Array.isArray(data.features) ? data.features : [];
       if (data.layers && typeof data.layers === 'object') {

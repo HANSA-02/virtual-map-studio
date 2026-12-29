@@ -6,11 +6,55 @@
 export const BASE_MAX_WORLD = 2400;
 export const GRID_CELL = 10;
 
+export const TERRAIN_BIOME_STYLES = {
+  temperate: {
+    paperFill: '#fcfcf7',
+    contourStroke: '#8db88b',
+    indexContourStroke: '#5a8e58',
+    coastStroke: '#2d6fa6',
+    waterShallow: [192, 229, 248],
+    waterDeep: [168, 211, 240]
+  },
+  mountain: {
+    paperFill: '#f6f8f4',
+    contourStroke: '#73a172',
+    indexContourStroke: '#3f6e42',
+    coastStroke: '#286399',
+    waterShallow: [184, 221, 245],
+    waterDeep: [152, 198, 234]
+  },
+  desert: {
+    paperFill: '#fbf5e4',
+    contourStroke: '#c9a268',
+    indexContourStroke: '#966b32',
+    coastStroke: '#2b7b94',
+    waterShallow: [176, 224, 236],
+    waterDeep: [142, 200, 222]
+  },
+  tropical: {
+    paperFill: '#f3faee',
+    contourStroke: '#64af6c',
+    indexContourStroke: '#31803f',
+    coastStroke: '#1a88a8',
+    waterShallow: [166, 232, 246],
+    waterDeep: [122, 204, 232]
+  },
+  coastal: {
+    paperFill: '#fcfcf7',
+    contourStroke: '#83b490',
+    indexContourStroke: '#4c855f',
+    coastStroke: '#246ca8',
+    waterShallow: [186, 228, 248],
+    waterDeep: [148, 202, 238]
+  }
+};
+
 export class TerrainEngine {
   constructor(widthKm = 12, heightKm = 9) {
     this.seaLevel = 0;
     this.contourInterval = 10;
     this.baseElevation = 5; // Default flat land above sea level (blank map "백지도")
+    this.biome = 'temperate';
 
     this.coastlines = [];
     this.contours = [];
@@ -76,9 +120,14 @@ export class TerrainEngine {
 
   clearFlat(elev = 5) {
     this.baseElevation = elev;
+    this.biome = 'temperate';
     this.heights.fill(elev);
     this.seaLevel = 0;
     this.dirty = true;
+  }
+
+  getBiomeStyle() {
+    return TERRAIN_BIOME_STYLES[this.biome] || TERRAIN_BIOME_STYLES.temperate;
   }
 
   cloneState() {
@@ -87,7 +136,8 @@ export class TerrainEngine {
       heightKm: this.heightKm,
       heights: new Float32Array(this.heights),
       seaLevel: this.seaLevel,
-      contourInterval: this.contourInterval
+      contourInterval: this.contourInterval,
+      biome: this.biome
     };
   }
 
@@ -101,6 +151,7 @@ export class TerrainEngine {
     }
     this.seaLevel = Number(state.seaLevel) || 0;
     this.contourInterval = Number(state.contourInterval) || 10;
+    this.biome = TERRAIN_BIOME_STYLES[state.biome] ? state.biome : 'temperate';
     this.dirty = true;
   }
 
@@ -218,9 +269,16 @@ export class TerrainEngine {
   }
 
   /**
-   * Generate realistic Korean mountain ridges + valley + coastal bay / reservoir
+   * Generate scale-aware natural terrain across 5 biome archetypes:
+   * 'temperate' (온대지형), 'mountain' (산악지형), 'desert' (사막지형),
+   * 'tropical' (열대지형), 'coastal' (해안지형).
+   * Feature density scales smoothly with physical map size in km so large maps
+   * (e.g. 100x75 km) remain richly detailed rather than stretched out.
    */
-  generateNaturalTerrain(seed = Math.floor(Math.random() * 100000)) {
+  generateNaturalTerrain(seed = Math.floor(Math.random() * 100000), biome = this.biome || 'temperate') {
+    const activeBiome = TERRAIN_BIOME_STYLES[biome] ? biome : 'temperate';
+    this.biome = activeBiome;
+
     const rand2D = (ix, iy) => {
       const n = Math.sin(ix * 127.1 + iy * 311.7 + seed * 17.3) * 43758.5453123;
       return n - Math.floor(n);
@@ -252,26 +310,140 @@ export class TerrainEngine {
       return val;
     };
 
+    const ridged = (x, y, octaves = 4) => {
+      let val = 0;
+      let amp = 0.55;
+      let freq = 1;
+      let weight = 1;
+      for (let i = 0; i < octaves; i++) {
+        let s = 1 - Math.abs(smoothNoise(x * freq, y * freq) * 2 - 1);
+        s = s * s * weight;
+        weight = Math.max(0.25, Math.min(1, s * 1.6));
+        val += s * amp;
+        freq *= 2.07;
+        amp *= 0.5;
+      }
+      return val;
+    };
+
+    let rngState = (Number(seed) || 1) >>> 0;
+    if (rngState === 0) rngState = 2463534242;
+    const rng = () => {
+      rngState = (rngState + 0x6d2b79f5) >>> 0;
+      let t = Math.imul(rngState ^ (rngState >>> 15), 1 | rngState);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+
+    const maxKm = Math.max(this.widthKm, this.heightKm);
+    const aspectY = this.heightKm / Math.max(0.2, this.widthKm);
+    // Detail multiplier grows smoothly with physical map size so 100x75 km has rich continental detail
+    const detailScale = Math.max(0.85, Math.min(4.2, Math.pow(maxKm / 12, 0.62)));
+    const octaves = detailScale > 2.2 ? 6 : 5;
+
+    // Seeded local landforms (peaks, valleys/basins, dunes/mesas, islands) scaled by detailScale
+    const featureCount = Math.max(4, Math.min(28, Math.round(4 * detailScale)));
+    const landmarks = [];
+    for (let i = 0; i < featureCount; i++) {
+      landmarks.push({
+        x: 0.08 + rng() * 0.84,
+        y: 0.08 + rng() * 0.84,
+        r: (0.045 + rng() * 0.07) / Math.pow(detailScale, 0.65),
+        sign: rng() < 0.35 ? -1 : 1,
+        amp: 0.55 + rng() * 0.75
+      });
+    }
+
+    // Coastal bay drift vector for asymmetric continents / coastlines
+    const seaEdgeSide = rng() < 0.5 ? 1 : -1;
+    const windAng = rng() * Math.PI;
+    const cosW = Math.cos(windAng);
+    const sinW = Math.sin(windAng);
+
     for (let r = 0; r < this.gridRows; r++) {
       const ny = r / (this.gridRows - 1);
       for (let c = 0; c < this.gridCols; c++) {
         const nx = c / (this.gridCols - 1);
+        const ux = nx * detailScale;
+        const uy = ny * aspectY * detailScale;
 
-        const n1 = fbm(nx * 4.2, ny * 3.4, 5);
-        const ridge = 1 - Math.abs(fbm(nx * 3.1 + 11.4, ny * 2.7 + 4.8, 4) * 2 - 1);
-        let h = n1 * 175 + ridge * ridge * 95 - 42;
+        const qx = fbm(ux * 1.45 + 3.1, uy * 1.45 + 7.4, 3);
+        const qy = fbm(ux * 1.45 + 11.7, uy * 1.45 + 2.3, 3);
+        const base = fbm(ux * 3.1 + qx * 1.15, uy * 3.1 + qy * 1.15, octaves);
+        const rdg = ridged(ux * 2.5 + qx * 0.9, uy * 2.5 + qy * 0.9, 4);
 
-        const bayCenterX = 0.82 + 0.06 * Math.sin(ny * Math.PI * 2.2);
-        const distBay = Math.abs(nx - bayCenterX);
-        const bayMask = Math.exp(-(distBay * distBay) / 0.0085) * (0.45 + 0.55 * ny);
-        h -= bayMask * 115;
+        let h = 0;
+        if (activeBiome === 'mountain') {
+          const macroRange = ridged(ux * 1.15 + 4.2, uy * 1.15 + 8.6, 3);
+          h = base * 155 + rdg * 165 + macroRange * macroRange * 130 - 38;
+          for (const lm of landmarks) {
+            const d = Math.hypot(nx - lm.x, (ny - lm.y) * aspectY);
+            const falloff = Math.exp(-(d * d) / (lm.r * lm.r));
+            h += falloff * (lm.sign > 0 ? 95 : -75) * lm.amp;
+          }
+          // High valleys keep occasional alpine tarn lakes
+          if (h < -8) h = -8 + (h + 8) * 0.35;
+        } else if (activeBiome === 'desert') {
+          // Sweeping wind-driven sand dunes + rocky plateaus/mesas + rare dry oases
+          const wx = ux * cosW - uy * sinW;
+          const wy = ux * sinW + uy * cosW;
+          const dunePhase = wx * 4.2 + qx * 2.4 + Math.sin(wy * 3.1) * 0.45;
+          const duneWave = 1 - Math.abs(Math.sin(dunePhase * Math.PI));
+          const dunes = Math.pow(duneWave, 1.45) * 46 * (0.45 + 0.55 * smoothNoise(ux * 1.8, uy * 1.8));
+          const mesaRaw = Math.max(0, base - 0.53);
+          const mesa = Math.min(115, mesaRaw * 320);
+          h = 16 + base * 68 + dunes + mesa + rdg * 26;
+          for (const lm of landmarks) {
+            const d = Math.hypot(nx - lm.x, (ny - lm.y) * aspectY);
+            const falloff = Math.exp(-(d * d) / (lm.r * lm.r * 0.7));
+            if (lm.sign < 0 && lm.amp > 0.95) {
+              h -= falloff * 82; // Scattered desert oasis depression
+            } else if (lm.sign > 0) {
+              h += falloff * 42 * lm.amp; // Mesa / inselberg
+            }
+          }
+        } else if (activeBiome === 'tropical') {
+          // Volcanic islands, lush coastal archipelagos & warm lagoons
+          const islandField = base * 1.15 + rdg * 0.55;
+          h = (islandField - 0.74) * 235;
+          for (const lm of landmarks) {
+            const d = Math.hypot(nx - lm.x, (ny - lm.y) * aspectY);
+            const rEff = lm.r * 1.15;
+            const falloff = Math.exp(-(d * d) / (rEff * rEff));
+            if (lm.sign > 0) {
+              h += falloff * 145 * lm.amp; // Volcanic peak / island core
+            } else {
+              h -= falloff * 75 * lm.amp; // Lagoon / bay basin
+            }
+          }
+          // Gentle caldera flattening / volcanic rim detail on tall cones
+          if (h > 190) h = 190 + (h - 190) * 0.55;
+        } else if (activeBiome === 'coastal') {
+          // Intricate rias/archipelago coastline with deep bays, fjords & island chains
+          const edgeDist = seaEdgeSide > 0 ? 1 - nx : nx;
+          const shelf = (edgeDist - 0.45) * 84;
+          const riaNoise = fbm(ux * 3.8 + qx * 1.5, uy * 3.8 + qy * 1.5, octaves);
+          h = (riaNoise - 0.5) * 210 + rdg * 48 + shelf - 24;
+          for (const lm of landmarks) {
+            const d = Math.hypot(nx - lm.x, (ny - lm.y) * aspectY);
+            const falloff = Math.exp(-(d * d) / (lm.r * lm.r));
+            h += falloff * lm.sign * 68 * lm.amp;
+          }
+        } else {
+          // 'temperate' (온대지형): balanced rolling mountains, river basins & bays
+          h = base * 175 + rdg * 90 - 82;
+          const bayAxis = seaEdgeSide > 0 ? 0.8 : 0.2;
+          const bayCenterX = bayAxis + 0.065 * Math.sin(ny * Math.PI * 2.2 * Math.sqrt(detailScale));
+          const distBay = Math.abs(nx - bayCenterX);
+          const bayMask = Math.exp(-(distBay * distBay) / (0.014 / Math.sqrt(detailScale))) * (0.45 + 0.55 * (fbm(ux * 1.5, uy * 1.5, 2)));
+          h -= bayMask * 115;
 
-        const basinDist = Math.hypot(nx - 0.25, ny - 0.38);
-        h -= Math.exp(-(basinDist * basinDist) / 0.04) * 35;
-
-        const peak1 = Math.exp(-((nx - 0.58) ** 2 + (ny - 0.16) ** 2) / 0.018) * 110;
-        const peak2 = Math.exp(-((nx - 0.62) ** 2 + (ny - 0.78) ** 2) / 0.022) * 95;
-        h += peak1 + peak2;
+          for (const lm of landmarks) {
+            const d = Math.hypot(nx - lm.x, (ny - lm.y) * aspectY);
+            const falloff = Math.exp(-(d * d) / (lm.r * lm.r));
+            h += falloff * (lm.sign > 0 ? 82 : -52) * lm.amp;
+          }
+        }
 
         this.heights[r * this.gridCols + c] = Math.max(-120, Math.min(450, h));
       }
@@ -318,6 +490,9 @@ export class TerrainEngine {
     const img = ctx.createImageData(w, h);
     const data = img.data;
     const sea = this.seaLevel;
+    const bStyle = this.getBiomeStyle();
+    const [sr, sg, sb] = bStyle.waterShallow;
+    const [dr, dg, db] = bStyle.waterDeep;
 
     for (let py = 0; py < h; py++) {
       const wy = (py / (h - 1)) * this.worldH;
@@ -329,9 +504,9 @@ export class TerrainEngine {
           const depth = sea - elev;
           const alpha = Math.min(255, Math.max(0, Math.round((depth + 0.6) * 180)));
           const deepRatio = Math.min(1, depth / 45);
-          data[idx] = Math.round(192 - deepRatio * 24);
-          data[idx + 1] = Math.round(229 - deepRatio * 18);
-          data[idx + 2] = Math.round(248 - deepRatio * 8);
+          data[idx] = Math.round(sr + (dr - sr) * deepRatio);
+          data[idx + 1] = Math.round(sg + (dg - sg) * deepRatio);
+          data[idx + 2] = Math.round(sb + (db - sb) * deepRatio);
           data[idx + 3] = alpha;
         } else {
           data[idx + 3] = 0;

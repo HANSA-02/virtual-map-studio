@@ -182,17 +182,20 @@ export function renderMapScene(ctx, state, viewportInfo) {
   ctx.translate(panX, panY);
   ctx.scale(zoom, zoom);
 
-  // Paper Sheet Drop Shadow & Base White Map ("백지도")
+  const biomeStyle = typeof terrain.getBiomeStyle === 'function' ? terrain.getBiomeStyle() : null;
+  const paperFill = biomeStyle?.paperFill || '#fcfcf7';
+
+  // Paper Sheet Drop Shadow & Base Map ("백지도" / biome tint)
   if (!isExport) {
     ctx.save();
     ctx.shadowColor = 'rgba(18, 32, 56, 0.22)';
     ctx.shadowBlur = 18 / zoom;
     ctx.shadowOffsetY = 4 / zoom;
-    ctx.fillStyle = '#fcfcf7';
+    ctx.fillStyle = paperFill;
     ctx.fillRect(0, 0, worldW, worldH);
     ctx.restore();
   } else {
-    ctx.fillStyle = '#fcfcf7';
+    ctx.fillStyle = paperFill;
     ctx.fillRect(0, 0, worldW, worldH);
   }
 
@@ -210,7 +213,7 @@ export function renderMapScene(ctx, state, viewportInfo) {
   // 2. Terrain Water & Coastline
   if (layers.terrain) {
     ctx.drawImage(terrain.waterCanvas, 0, 0, worldW, worldH);
-    drawCoastlineStrokes(ctx, terrain.coastlines);
+    drawCoastlineStrokes(ctx, terrain.coastlines, biomeStyle);
   }
 
   // 3. Hand-drawn Zone Polygons & Water Polygons
@@ -229,7 +232,7 @@ export function renderMapScene(ctx, state, viewportInfo) {
 
   // 4. Topographic Contour Lines (등고선)
   if (layers.contours) {
-    drawTerrainContours(ctx, terrain.contours);
+    drawTerrainContours(ctx, terrain.contours, biomeStyle);
     // Manual contour lines
     for (const f of features) {
       if (f.type === 'manual_contour') {
@@ -471,10 +474,10 @@ function drawCoordinateGrid(ctx, terrain) {
   ctx.restore();
 }
 
-function drawCoastlineStrokes(ctx, polylines) {
+function drawCoastlineStrokes(ctx, polylines, biomeStyle = null) {
   if (!polylines || polylines.length === 0) return;
   ctx.save();
-  ctx.strokeStyle = '#2d6fa6';
+  ctx.strokeStyle = biomeStyle?.coastStroke || '#2d6fa6';
   ctx.lineWidth = 1.6;
   ctx.lineJoin = 'round';
   ctx.lineCap = 'round';
@@ -490,14 +493,14 @@ function drawCoastlineStrokes(ctx, polylines) {
   ctx.restore();
 }
 
-function drawTerrainContours(ctx, contours) {
+function drawTerrainContours(ctx, contours, biomeStyle = null) {
   if (!contours || contours.length === 0) return;
   ctx.save();
   ctx.lineJoin = 'round';
   ctx.lineCap = 'round';
 
   // Pass 1: Intermediate contours (주곡선)
-  ctx.strokeStyle = '#8db88b';
+  ctx.strokeStyle = biomeStyle?.contourStroke || '#8db88b';
   ctx.lineWidth = 0.85;
   ctx.beginPath();
   for (const c of contours) {
@@ -513,7 +516,7 @@ function drawTerrainContours(ctx, contours) {
   ctx.stroke();
 
   // Pass 2: Index contours (계곡선) + Elevation Labels
-  ctx.strokeStyle = '#5a8e58';
+  ctx.strokeStyle = biomeStyle?.indexContourStroke || '#5a8e58';
   ctx.lineWidth = 1.5;
   ctx.beginPath();
   for (const c of contours) {

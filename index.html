@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Virtual Map Studio</title>
   <link rel="icon" type="image/svg+xml" href="assets/logo.svg" />
-  <link rel="stylesheet" href="css/styles.css?v=23" />
+  <link rel="stylesheet" href="css/styles.css?v=24" />
 </head>
 <body>
   <div id="app">
@@ -149,7 +149,14 @@
             </div>
           </div>
 
-          <div class="terrain-subbar">
+          <div class="terrain-subbar terrain-gen-bar">
+            <select id="select-terrain-biome" class="biome-select" title="자동 지형 형태">
+              <option value="temperate" data-i18n="biome_temperate" selected>온대지형</option>
+              <option value="mountain" data-i18n="biome_mountain">산악지형</option>
+              <option value="desert" data-i18n="biome_desert">사막지형</option>
+              <option value="tropical" data-i18n="biome_tropical">열대지형</option>
+              <option value="coastal" data-i18n="biome_coastal">해안지형</option>
+            </select>
             <button id="btn-gen-terrain" class="sub-chip-btn" data-i18n="genTerrain" title="자연스러운 산지와 해안선 지형을 자동 생성합니다">자동 지형</button>
             <button id="btn-clear-terrain" class="sub-chip-btn" data-i18n="clearTerrain" title="지형을 평평한 백지로 초기화합니다">지형 평탄화</button>
           </div>
@@ -397,6 +404,6 @@
     </div>
   </div>
 
-  <script type="module" src="js/app.js?v=33"></script>
+  <script type="module" src="js/app.js?v=34"></script>
 </body>
 </html>
