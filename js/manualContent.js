@@ -1,6 +1,6 @@
-// Localized User Manual content for Virtual Map Studio (Beta 0.1.1)
+// Localized User Manual content for Virtual Map Studio (Beta 0.2.0)
 
-export const APP_VERSION = 'Beta 0.1.1';
+export const APP_VERSION = 'Beta 0.2.0';
 
 const MANUAL_DATA = {
   ko: {
@@ -48,7 +48,7 @@ const MANUAL_DATA = {
           { label: '편도 고속국도 · 입체교차', text: '<b>편도고속</b>으로 나들목(IC)·분기점(JCT) 램프를 그리고, 설명란에서 도로의 <b>위아래 순서(Z-Order)</b>와 <b>시작점/끝점 고도</b>를 조절해 입체 교차로를 구성할 수 있습니다.' },
           { label: '미개통 · 터널 구간', text: '상단 HUD 또는 설명란에서 <b>미개통(점선)</b>과 <b>터널(점선·갱구)</b> 상태를 전환할 수 있습니다.' },
           { label: '지형 경사 제한 & 고가 처리', text: '고속국도 평지 4% · 산지 6% 등 허용 경사를 초과한 구간은 작도 완료 후 빨간색으로 강조되며, 하단 알림에서 클릭 한 번으로 해당 구간만 <b>고가교로 처리</b>하거나 그대로 유지할 수 있습니다.' },
-          { label: '하천 교량 · 하저터널 · 해안 처리', text: '도로가 하천을 건너면 교량이 자동 생성되며, 교량을 선택해 <b>하저터널</b>로 변경하거나 삭제할 수 있습니다. 하천은 해안선에 닿으면 바다 쪽 선이 자동으로 사라집니다.' },
+          { label: '하천 교량 · 철도 교차 · 해안 처리', text: '도로가 하천을 건너면 교량이 자동 생성되며, 철도와 도로가 만날 때도 <b>고가교 · 터널 · 철도건널목(경고 표지 포함)</b> 중 원하는 형태로 선택 처리할 수 있습니다. 하천은 해안선에 닿으면 바다 쪽 선이 자동으로 사라집니다.' },
           { label: '교량 회전 · 크기 · 곡률 핸들', text: '교량 선택 시 <b>주황색 원형 핸들</b>로 회전, <b>우하단 사각 핸들</b>로 길이·폭 조절, <b>중앙 파란 다이아몬드 핸들</b>로 커브 도로에 맞춘 굽힘(곡률)을 직관적으로 맞출 수 있습니다.' },
           { label: '지하철 색상 & 역 배치', text: '지하철 노선의 색상을 자유롭게 변경하고, <b>지하철역</b> 팔레트 도구를 노선 위에 클릭해 원형 일반역·이중원 환승역·사각 정거장을 배치할 수 있습니다.' }
         ]
@@ -62,8 +62,8 @@ const MANUAL_DATA = {
           { label: '다양한 건물 & 병합', text: '사각형, L자형, 원형, 타원형 등 다양한 건물을 배치하고, 배치 후에도 모서리·회전 핸들로 크기와 각도를 조절합니다. 겹쳐진 건물들은 선택 후 <b>Ctrl/Cmd + M</b> 또는 병합 버튼으로 하나의 복합 건물로 합칠 수 있습니다.' },
           { label: '노선 번호 & 기호 표기 선택', text: '설명란에서 노선 번호를 입력하고, <b>노선 기호 표기</b>에서 도로 성격에 맞는 방패 표지를 고를 수 있습니다.<br>• <b>국도</b>: 기본 / 일반국도(파란 타원) / <b>시·도(일반)</b><br>• <b>고속국도·편도고속</b>: 기본 / <b>시·도(자동차전용도로)</b> / <b>지방도(고속화도로)</b>' },
           { label: '노선 마크 · 도로명 위치/회전/크기', text: '캔버스에서 노선 마크(방패)나 도로명 텍스트를 직접 드래그해 옮기고 주황색 핸들로 회전할 수 있으며, 설명란에서 <b>도로 기호 크기</b>와 <b>도로명 크기</b>도 자유롭게 조절할 수 있습니다.' },
-          { label: '자동 건물 생성 단지 & 시내도로', text: '<b>아파트단지(#c48b52) · 주택단지(#FFCC99) · 상업단지(#5357b5)</b> 영역을 그리면 지도 축척에 맞게 건물(주택단지는 도로 정렬)이 자동 생성됩니다. 설명란에서 영역 색상 끄기, <b>단지 내 시내도로</b> 켜기/끄기, <b>건물 다시 만들기</b>를 지원합니다.' },
-          { label: '공공기관 기호', text: '<b>우리나라</b> 탭에서 병원·우체국 외에도 <b>소방서 · 경찰서 · 도서관 · 정부기관</b> 기호를 배치할 수 있습니다.' }
+          { label: '자동 건물 생성 단지 & 밀도(여유~과밀)', text: '<b>아파트단지(#c48b52) · 주택단지(#FFCC99) · 상업단지(#5357b5)</b> 영역을 그리면 지도 축척과 도로에 맞춰 건물이 자동 배치됩니다. 건물 밀도(<b>여유 · 보통 · 조밀 · 과밀</b>), 영역 색상 끄기, <b>단지 내 시내도로</b> 켜기/끄기, <b>건물 다시 만들기</b>를 지원합니다.' },
+          { label: '공원 · 주차장 · 공공기관 기호', text: '<b>근린공원</b>(녹색 영역 + 녹색 삼각형 기호)과 <b>주차장</b>을 비롯해 <b>소방서 · 경찰서 · 도서관 · 정부기관 · 병원 · 우체국</b> 기호를 배치할 수 있습니다.' }
         ]
       },
       {
@@ -74,7 +74,7 @@ const MANUAL_DATA = {
         items: [
           { label: '.vrmap 저장 및 열기', text: '지형·객체·노선 스타일을 포함한 전체 프로젝트를 <code>.vrmap</code> 파일로 저장하고, 버튼 또는 캔버스 드래그 앤 드롭으로 다시 불러옵니다.' },
           { label: '고해상도 PNG 내보내기', text: '현재 지도 전체(지형·기호·노선·지명 포함)를 고해상도 PNG 이미지 파일로 저장합니다.' },
-          { label: '외부 지도 가져오기 (QGIS · 시티즈 · OpenTTD)', text: '상단 <b>외부 지도</b> 버튼에서 QGIS 벡터/DEM(<code>.geojson, .kml, .gpx, .asc</code>), 시티즈 스카이라인 높이맵(<code>.png</code> 8/16-bit), OpenTTD 맵(<code>.sav, .scn</code> — zlib/OTTZ 형식 권장)을 불러오거나 현재 지형을 높이맵 PNG로 내보낼 수 있습니다.' }
+          { label: '외부 지도 가져오기 (QGIS · 시티즈 · OpenTTD)', text: '상단 <b>외부 지도</b> 버튼에서 QGIS 벡터/DEM(<code>.geojson, .kml, .gpx, .asc</code>), 시티즈 스카이라인 높이맵(<code>.png</code> 8/16-bit), OpenTTD 세이브(<code>.sav, .scn</code> — <b>OTTS(zstd) · OTTZ(zlib) · OTTN</b> 지원)를 불러오거나 현재 지형을 높이맵 PNG로 내보낼 수 있습니다.' }
         ]
       },
       {
@@ -142,7 +142,7 @@ const MANUAL_DATA = {
           { label: 'Curve / Straight & Continue', text: 'Click points and double-click or press <b>Enter</b> to finish. Select an existing road to <b>Continue from Start / End</b>, or snap endpoints across different road types with independent start/end elevations and Z-order.' },
           { label: 'One-Way Expressway & Interchanges', text: 'Use <b>1-Way Expressway</b> for IC/JCT ramps and adjust layer priority and tunnel mode in the Inspector.' },
           { label: 'Slope Limit & Viaduct Prompt', text: 'Segments exceeding highway grade limits (4% flat / 6% mountain) highlight in red after drawing so you can convert steep spans into bridges with one click.' },
-          { label: 'Rivers, Coastlines & Bridge Handles', text: 'Road crossings over rivers automatically add bridges (convertible to sub-river tunnels), and rivers clip cleanly at coastlines. Drag orange circle (rotate), corner square (resize), and center cyan diamond (curve bend) handles.' },
+          { label: 'Rivers, Rail Crossings & Bridge Handles', text: 'River crossings add bridges automatically, and road-rail intersections prompt to set <b>Overpass, Tunnel, or Level Crossing</b> (with crossing sign). Rivers clip cleanly at coastlines.' },
           { label: 'Subway Lines & Stations', text: 'Customize line colors and click along subway paths with the Station tool for regular, transfer, or rectangular stations.' }
         ]
       },
@@ -155,7 +155,7 @@ const MANUAL_DATA = {
           { label: 'Buildings & Merge', text: 'Draw rectangles, L-shapes, circles, or ellipses, resize/rotate after placement, and merge overlapping footprints via <b>Ctrl/Cmd + M</b>.' },
           { label: 'Route Shield Styles', text: 'Assign <b>City/Prov. (General)</b> to National Highways, or <b>City/Prov. (Motorway Only)</b> and <b>Provincial Expressway</b> shields to Expressways via <b>Route Shield Style</b>.' },
           { label: 'Draggable Shields & Label Sizing', text: 'Drag route shields and road names on the canvas, rotate road names with the orange handle, and adjust <b>Shield Scale</b> and <b>Road Name Size</b> in the Inspector.' },
-          { label: 'Auto-Building Districts & Streets', text: 'Draw <b>Apartment (#c48b52), Housing (#FFCC99), or Commercial (#5357b5)</b> zones to auto-generate scale-aware buildings (road-aligned villas) and optional internal streets, with zone tint toggles and one-click regeneration.' }
+          { label: 'Auto-Building Districts & Density Presets', text: 'Draw <b>Apartment (#c48b52), Housing (#FFCC99), or Commercial (#5357b5)</b> zones with <b>Sparse / Normal / Dense / Ultra (과밀)</b> density, optional internal streets, zone color toggles, and regeneration.' }
         ]
       },
       {
@@ -166,7 +166,7 @@ const MANUAL_DATA = {
         items: [
           { label: '.vrmap Project Files', text: 'Export or open <code>.vrmap</code> project files (or drag & drop directly onto the canvas).' },
           { label: 'PNG & Heightmap Export', text: 'Export high-resolution cartographic PNG maps or grayscale elevation heightmap PNGs.' },
-          { label: 'External Map Import', text: 'Import QGIS vector/DEM (<code>.geojson, .kml, .gpx, .asc</code>), Cities: Skylines heightmaps (<code>.png</code>), and OpenTTD maps (<code>.sav, .scn</code> in zlib/OTTZ).' }
+          { label: 'External Map Import', text: 'Import QGIS vector/DEM (<code>.geojson, .kml, .gpx, .asc</code>), Cities: Skylines heightmaps (<code>.png</code>), and OpenTTD saves (<code>.sav, .scn</code> in OTTS/zstd, OTTZ/zlib, and OTTN).' }
         ]
       },
       {
