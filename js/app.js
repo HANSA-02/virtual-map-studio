@@ -1,19 +1,19 @@
 import { CATEGORIES, SYMBOL_CATALOG, SYMBOL_MAP, SUBWAY_COLORS, UNOPENED_ELIGIBLE_TYPES, drawSymbolThumbnail } from './catalog.js?v=26';
 import { TerrainEngine } from './terrain.js?v=9';
-import { renderMapScene, computeScaleBarInfo, flattenCurvePoints, getBuildingRotateHandle, getBridgeHalfSize, getBridgeResizeHandle, getBuildingResizeHandles, getBridgeBendHandle, getRoadShieldPose, getRoadLabelPose, getRoadLabelRotateHandle } from './renderer.js?v=26';
+import { renderMapScene, computeScaleBarInfo, flattenCurvePoints, getBuildingRotateHandle, getBridgeHalfSize, getBridgeResizeHandle, getBuildingResizeHandles, getBridgeBendHandle, getRoadShieldPose, getRoadLabelPose, getRoadLabelRotateHandle } from './renderer.js?v=27';
 import { buildSampleMap } from './sampleMap.js?v=4';
 import { getLang, setLang, t, getSymbolText } from './i18n.js?v=27';
 import { renderManualModalContent } from './manualContent.js?v=21';
 import { BUILDING_SHAPES, findOverlappingBuildingCluster, mergeBuildings, isPointInBuilding } from './buildingGeometry.js?v=3';
 import { AUTO_BUILDING_ZONE_TYPES, generateZoneContent } from './zoneGenerator.js?v=7';
-import { ROAD_GRADE_STANDARDS, ROAD_DECK_WIDTHS, evaluateRoadSegmentGrade, evaluateRoadGradeSpans, mergeBridgeSpans } from './grade.js?v=16';
+import { ROAD_GRADE_STANDARDS, ROAD_DECK_WIDTHS, evaluateRoadSegmentGrade, evaluateRoadGradeSpans, mergeBridgeSpans } from './grade.js?v=17';
 import {
   detectExternalFileKind,
   decodePngHeightmap,
   parseAsciiDem,
   parseVectorText,
   parseOpenTtdSave
-} from './importers.js?v=4';
+} from './importers.js?v=5';
 
 class VirtualMapApp {
   constructor() {

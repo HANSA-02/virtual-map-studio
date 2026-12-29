@@ -683,9 +683,19 @@ function tryReadGamma(buf, pos) {
 
 function createOpenTtdStreamParser() {
   const GRID = 256;
-  const gridHeight = new Float32Array(GRID * GRID);
-  const gridHasHeight = new Uint8Array(GRID * GRID);
-  const gridFlags = new Uint8Array(GRID * GRID); // bit 0=rail, 1=road, 2=house, 3=station, 4=industry, 5=water
+  const N_CELLS = GRID * GRID;
+  const cellSumH = new Float32Array(N_CELLS);
+  const cellCount = new Uint32Array(N_CELLS);
+  const cellH0Count = new Uint32Array(N_CELLS);
+  const cellWaterCount = new Uint32Array(N_CELLS);
+  const cellSeaCount = new Uint32Array(N_CELLS);
+  const cellRiverCount = new Uint32Array(N_CELLS);
+
+  const railCount = new Uint16Array(N_CELLS);
+  const roadCount = new Uint16Array(N_CELLS);
+  const houseCount = new Uint16Array(N_CELLS);
+  const stationCount = new Uint16Array(N_CELLS);
+  const industryCount = new Uint16Array(N_CELLS);
   let maxTileH = 1;
 
   let dimX = 0;
@@ -727,17 +737,28 @@ function createOpenTtdStreamParser() {
     const gy = Math.min(GRID - 1, ((ty * GRID) / dimY) | 0);
     const gi = gy * GRID + gx;
 
-    if (!gridHasHeight[gi] || h === 0 || tType === 6) {
-      gridHeight[gi] = h;
-      gridHasHeight[gi] = 1;
+    cellSumH[gi] += h;
+    cellCount[gi]++;
+    if (h === 0) cellH0Count[gi]++;
+    if (tType === 6) {
+      cellWaterCount[gi]++;
+      if (h === 0) cellSeaCount[gi]++;
+      else cellRiverCount[gi]++;
+    } else if (tType === 1) {
+      railCount[gi]++;
+    } else if (tType === 2) {
+      roadCount[gi]++;
+    } else if (tType === 3) {
+      houseCount[gi]++;
+    } else if (tType === 5) {
+      stationCount[gi]++;
+    } else if (tType === 8) {
+      industryCount[gi]++;
+    } else if (tType === 9) {
+      // MP_TUNNELBRIDGE connects roads/rails across valleys & rivers
+      railCount[gi]++;
+      roadCount[gi]++;
     }
-    if (tType === 1) gridFlags[gi] |= 1; // MP_RAILWAY
-    else if (tType === 2) gridFlags[gi] |= 2; // MP_ROAD
-    else if (tType === 3) gridFlags[gi] |= 4; // MP_HOUSE
-    else if (tType === 5) gridFlags[gi] |= 8; // MP_STATION
-    else if (tType === 6) gridFlags[gi] |= 32; // MP_WATER
-    else if (tType === 8) gridFlags[gi] |= 16; // MP_INDUSTRY
-    else if (tType === 9) gridFlags[gi] |= 3; // MP_TUNNELBRIDGE
   };
 
   const recordMaphOnly = (tileIdx, h) => {
@@ -747,10 +768,9 @@ function createOpenTtdStreamParser() {
     const gx = Math.min(GRID - 1, ((tx * GRID) / dimX) | 0);
     const gy = Math.min(GRID - 1, ((ty * GRID) / dimY) | 0);
     const gi = gy * GRID + gx;
-    if (!gridHasHeight[gi] || h === 0) {
-      gridHeight[gi] = h;
-      gridHasHeight[gi] = 1;
-    }
+    cellSumH[gi] += h;
+    cellCount[gi]++;
+    if (h === 0) cellH0Count[gi]++;
   };
 
   const recordMaptOnly = (tileIdx, tType) => {
@@ -759,13 +779,16 @@ function createOpenTtdStreamParser() {
     const gx = Math.min(GRID - 1, ((tx * GRID) / dimX) | 0);
     const gy = Math.min(GRID - 1, ((ty * GRID) / dimY) | 0);
     const gi = gy * GRID + gx;
-    if (tType === 1) gridFlags[gi] |= 1;
-    else if (tType === 2) gridFlags[gi] |= 2;
-    else if (tType === 3) gridFlags[gi] |= 4;
-    else if (tType === 5) gridFlags[gi] |= 8;
-    else if (tType === 6) gridFlags[gi] |= 32;
-    else if (tType === 8) gridFlags[gi] |= 16;
-    else if (tType === 9) gridFlags[gi] |= 3;
+    if (tType === 6) cellWaterCount[gi]++;
+    else if (tType === 1) railCount[gi]++;
+    else if (tType === 2) roadCount[gi]++;
+    else if (tType === 3) houseCount[gi]++;
+    else if (tType === 5) stationCount[gi]++;
+    else if (tType === 8) industryCount[gi]++;
+    else if (tType === 9) {
+      railCount[gi]++;
+      roadCount[gi]++;
+    }
   };
 
   const pushChunk = (rawChunk) => {
@@ -984,13 +1007,68 @@ function createOpenTtdStreamParser() {
   return {
     pushChunk,
     isFinished: () => finished,
-    getResult: () => ({ dimX, dimY, wmapDone, maphDone, maptDone, gridHeight, gridFlags, maxTileH, GRID })
+    getResult: () => ({
+      dimX,
+      dimY,
+      wmapDone,
+      maphDone,
+      maptDone,
+      cellSumH,
+      cellCount,
+      cellH0Count,
+      cellWaterCount,
+      cellSeaCount,
+      cellRiverCount,
+      railCount,
+      roadCount,
+      houseCount,
+      stationCount,
+      industryCount,
+      maxTileH,
+      GRID
+    })
   };
 }
 
-function traceOpenTtdLines(gridFlags, mask, GRID, worldW, worldH, lineType, nextId) {
-  const visited = new Uint8Array(GRID * GRID);
-  const lines = [];
+function rdpSimplifyPoints(pts, eps) {
+  if (pts.length <= 2) return pts;
+  let maxD = 0;
+  let idx = 0;
+  const a = pts[0];
+  const b = pts[pts.length - 1];
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const len2 = dx * dx + dy * dy;
+  for (let i = 1; i < pts.length - 1; i++) {
+    const p = pts[i];
+    let d;
+    if (len2 < 1e-6) {
+      d = Math.hypot(p.x - a.x, p.y - a.y);
+    } else {
+      const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / len2));
+      d = Math.hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy));
+    }
+    if (d > maxD) {
+      maxD = d;
+      idx = i;
+    }
+  }
+  if (maxD > eps) {
+    const left = rdpSimplifyPoints(pts.slice(0, idx + 1), eps);
+    const right = rdpSimplifyPoints(pts.slice(idx), eps);
+    return [...left.slice(0, -1), ...right];
+  }
+  return [a, b];
+}
+
+function traceOpenTtdNetwork(countGrid, minTileCount, GRID, worldW, worldH, lineType, maxLines, nextId) {
+  const N = GRID * GRID;
+  const active = new Uint8Array(N);
+  for (let i = 0; i < N; i++) {
+    if (countGrid[i] >= minTileCount) active[i] = 1;
+  }
+
+  const visited = new Uint8Array(N);
   const dirs = [
     [1, 0],
     [0, 1],
@@ -1007,54 +1085,142 @@ function traceOpenTtdLines(gridFlags, mask, GRID, worldW, worldH, lineType, next
     y: Math.round((gy / (GRID - 1)) * worldH)
   });
 
+  const walkChain = (startX, startY, initDx, initDy) => {
+    const chain = [[startX, startY]];
+    let cx = startX;
+    let cy = startY;
+    let pdx = initDx;
+    let pdy = initDy;
+
+    while (chain.length < 320) {
+      let best = null;
+      let bestScore = -Infinity;
+      const pLen = Math.hypot(pdx, pdy) || 1;
+      for (const [dx, dy] of dirs) {
+        const nx = cx + dx;
+        const ny = cy + dy;
+        if (nx < 0 || nx >= GRID || ny < 0 || ny >= GRID) continue;
+        const ni = ny * GRID + nx;
+        if (!active[ni] || visited[ni]) continue;
+        const dLen = Math.hypot(dx, dy);
+        const dirDot = initDx === 0 && initDy === 0 ? 0 : (pdx * dx + pdy * dy) / (pLen * dLen);
+        const score = dirDot * 4 + (dLen === 1 ? 0.35 : 0) + Math.min(2, countGrid[ni] * 0.02);
+        if (score > bestScore) {
+          bestScore = score;
+          best = [nx, ny, ni, dx, dy];
+        }
+      }
+      if (!best) break;
+      visited[best[2]] = 1;
+      pdx = best[3];
+      pdy = best[4];
+      cx = best[0];
+      cy = best[1];
+      chain.push([cx, cy]);
+    }
+    return chain;
+  };
+
+  const candidates = [];
+  const tolPx = Math.max(4, (worldW / GRID) * 0.95);
+
   for (let y = 0; y < GRID; y++) {
     for (let x = 0; x < GRID; x++) {
       const idx = y * GRID + x;
-      if (visited[idx] || (gridFlags[idx] & mask) === 0) continue;
-
-      const pts = [toWorld(x, y)];
+      if (!active[idx] || visited[idx]) continue;
       visited[idx] = 1;
-      let cx = x;
-      let cy = y;
 
-      while (pts.length < 80) {
-        let found = null;
-        for (const [dx, dy] of dirs) {
-          const nx = cx + dx;
-          const ny = cy + dy;
-          if (nx < 0 || nx >= GRID || ny < 0 || ny >= GRID) continue;
-          const ni = ny * GRID + nx;
-          if (!visited[ni] && (gridFlags[ni] & mask) !== 0) {
-            found = [nx, ny, ni];
-            break;
-          }
+      const forward = walkChain(x, y, 0, 0);
+      let fullCells = forward;
+      if (forward.length >= 2) {
+        const f1 = forward[1];
+        const backward = walkChain(x, y, x - f1[0], y - f1[1]);
+        if (backward.length > 1) {
+          fullCells = [...backward.slice(1).reverse(), ...forward];
         }
-        if (!found) break;
-        visited[found[2]] = 1;
-        cx = found[0];
-        cy = found[1];
-        pts.push(toWorld(cx, cy));
       }
+      if (fullCells.length < 2) continue;
 
-      if (pts.length >= 2) {
-        // Simplify intermediate collinear points
-        const simplified = [pts[0]];
-        for (let i = 1; i < pts.length - 1; i += 2) {
-          simplified.push(pts[i]);
-        }
-        simplified.push(pts[pts.length - 1]);
-        lines.push({
-          id: nextId(),
-          kind: 'line',
-          type: lineType,
-          points: simplified,
-          props: { smooth: true }
-        });
-        if (lines.length >= 260) return lines;
+      const rawPts = fullCells.map(([gx, gy]) => toWorld(gx, gy));
+      const simplified = rdpSimplifyPoints(rawPts, tolPx);
+      if (simplified.length < 2) continue;
+
+      let polyLen = 0;
+      for (let i = 1; i < simplified.length; i++) {
+        polyLen += Math.hypot(simplified[i].x - simplified[i - 1].x, simplified[i].y - simplified[i - 1].y);
       }
+      if (polyLen < tolPx * 1.2) continue;
+      candidates.push({ points: simplified, polyLen });
     }
   }
-  return lines;
+
+  candidates.sort((a, b) => b.polyLen - a.polyLen);
+  const kept = candidates.slice(0, maxLines);
+  return kept.map((c) => ({
+    id: nextId(),
+    kind: 'line',
+    type: lineType,
+    points: c.points,
+    props: { smooth: true, skipGradeWarning: true }
+  }));
+}
+
+function extractPointClusters(countGrid, GRID, worldW, worldH, maxCount) {
+  const N = GRID * GRID;
+  const visited = new Uint8Array(N);
+  const clusters = [];
+  const qx = [];
+  const qy = [];
+
+  for (let y = 0; y < GRID; y++) {
+    for (let x = 0; x < GRID; x++) {
+      const si = y * GRID + x;
+      if (visited[si] || countGrid[si] === 0) continue;
+      visited[si] = 1;
+      qx.length = 0;
+      qy.length = 0;
+      qx.push(x);
+      qy.push(y);
+      let head = 0;
+      let sumX = 0;
+      let sumY = 0;
+      let weight = 0;
+
+      while (head < qx.length) {
+        const cx = qx[head];
+        const cy = qy[head];
+        head++;
+        const w = countGrid[cy * GRID + cx];
+        sumX += cx * w;
+        sumY += cy * w;
+        weight += w;
+
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            if (dx === 0 && dy === 0) continue;
+            const nx = cx + dx;
+            const ny = cy + dy;
+            if (nx < 0 || nx >= GRID || ny < 0 || ny >= GRID) continue;
+            const ni = ny * GRID + nx;
+            if (!visited[ni] && countGrid[ni] > 0) {
+              visited[ni] = 1;
+              qx.push(nx);
+              qy.push(ny);
+            }
+          }
+        }
+      }
+
+      clusters.push({
+        wx: Math.round(((sumX / weight) / (GRID - 1)) * worldW),
+        wy: Math.round(((sumY / weight) / (GRID - 1)) * worldH),
+        weight
+      });
+    }
+  }
+
+  clusters.sort((a, b) => b.weight - a.weight);
+  return clusters.slice(0, maxCount);
 }
 
 export async function parseOpenTtdSave(uint8) {
@@ -1085,17 +1251,50 @@ export async function parseOpenTtdSave(uint8) {
   }
 
   const res = parser.getResult();
-  const { dimX, dimY, wmapDone, maphDone, gridHeight, gridFlags, maxTileH, GRID } = res;
+  const {
+    dimX,
+    dimY,
+    wmapDone,
+    maphDone,
+    cellSumH,
+    cellCount,
+    cellH0Count,
+    cellWaterCount,
+    cellSeaCount,
+    cellRiverCount,
+    railCount,
+    roadCount,
+    houseCount,
+    stationCount,
+    industryCount,
+    maxTileH,
+    GRID
+  } = res;
   if (!dimX || !dimY || (!wmapDone && !maphDone)) {
     throw new Error('OPENTTD_NO_MAP');
   }
 
-  const elevGrid = new Float32Array(GRID * GRID);
-  const heightStep = maxTileH > 20 ? 10 : 16;
-  for (let i = 0; i < GRID * GRID; i++) {
-    const h = gridHeight[i];
-    const isWater = (gridFlags[i] & 32) !== 0;
-    elevGrid[i] = h === 0 || isWater ? -12 : h * heightStep;
+  // Build clean per-cell elevation using majority sea fraction & mean height (prevents Swiss-cheese single-tile puddles)
+  const N_CELLS = GRID * GRID;
+  const elevGrid = new Float32Array(N_CELLS);
+  const heightStep = maxTileH > 20 ? 8 : 12;
+  for (let i = 0; i < N_CELLS; i++) {
+    const cnt = cellCount[i];
+    if (cnt === 0) {
+      elevGrid[i] = -8;
+      continue;
+    }
+    const seaTiles = wmapDone ? cellSeaCount[i] : Math.min(cellH0Count[i], cellWaterCount[i]);
+    const seaFrac = seaTiles / cnt;
+    const avgH = cellSumH[i] / cnt;
+    if (seaFrac >= 0.5) {
+      elevGrid[i] = -6 - 14 * Math.min(1, (seaFrac - 0.5) * 2);
+    } else if (seaFrac > 0.12) {
+      const landWeight = 1 - (seaFrac - 0.12) / 0.38;
+      elevGrid[i] = Math.max(1, avgH * heightStep) * landWeight - 2 * (1 - landWeight);
+    } else {
+      elevGrid[i] = Math.max(1.5, avgH * heightStep);
+    }
   }
 
   // 1 OpenTTD tile ~= 25m -> 256=6.4km, 512=12.8km, 4096=102.4km
@@ -1109,56 +1308,79 @@ export async function parseOpenTtdSave(uint8) {
   let seq = 1;
   const nextId = () => `ottd_${seq++}`;
 
-  // Extract Roads & Railways
-  extractedFeatures.push(...traceOpenTtdLines(gridFlags, 2, GRID, worldW, worldH, 'road_major', nextId));
-  extractedFeatures.push(...traceOpenTtdLines(gridFlags, 1, GRID, worldW, worldH, 'rail_double', nextId));
+  const tilesPerAxis = Math.max(1, dimX / GRID);
+  const roadMin = dimX >= 1024 ? Math.max(2, Math.floor(tilesPerAxis * 0.45)) : 1;
+  const railMin = dimX >= 2048 ? 2 : 1;
+  const riverMin = Math.max(2, Math.floor(tilesPerAxis * 0.4));
 
-  // Extract Buildings, Stations, Industries
-  const stride = Math.max(1, Math.floor(GRID / 128));
-  let houses = 0;
-  let stations = 0;
-  let industries = 0;
+  // Extract highland rivers first, then arterial roads & main railways sorted by span length across ENTIRE map
+  if (wmapDone) {
+    extractedFeatures.push(...traceOpenTtdNetwork(cellRiverCount, riverMin, GRID, worldW, worldH, 'river', 140, nextId));
+  }
+  extractedFeatures.push(...traceOpenTtdNetwork(roadCount, roadMin, GRID, worldW, worldH, 'road_major', 520, nextId));
+  extractedFeatures.push(...traceOpenTtdNetwork(railCount, railMin, GRID, worldW, worldH, 'rail_double', 420, nextId));
 
-  for (let gy = 0; gy < GRID; gy += stride) {
-    for (let gx = 0; gx < GRID; gx += stride) {
-      const fl = gridFlags[gy * GRID + gx];
-      const wx = Math.round((gx / (GRID - 1)) * worldW);
-      const wy = Math.round((gy / (GRID - 1)) * worldH);
+  // Extract clustered stations & industries across ENTIRE map
+  const stationClusters = extractPointClusters(stationCount, GRID, worldW, worldH, 180);
+  for (const st of stationClusters) {
+    extractedFeatures.push({
+      id: nextId(),
+      kind: 'point',
+      type: 'sym_station',
+      x: st.wx,
+      y: st.wy,
+      props: { label: '', color: '#0052A4', stationStyle: 'rect', rotation: 0 }
+    });
+  }
 
-      if ((fl & 4) !== 0 && houses < 320) {
-        const bSize = Math.max(8, Math.round((worldW / GRID) * stride * 0.9));
-        extractedFeatures.push({
-          id: nextId(),
-          kind: 'building',
-          type: 'building',
-          x: wx,
-          y: wy,
-          w: bSize,
-          h: Math.max(7, Math.round(bSize * 0.75)),
-          props: { shape: 'rect', rotation: 0, label: '' }
-        });
-        houses++;
-      } else if ((fl & 8) !== 0 && stations < 120) {
-        extractedFeatures.push({
-          id: nextId(),
-          kind: 'point',
-          type: 'sym_station',
-          x: wx,
-          y: wy,
-          props: { label: '', color: '#0052A4', stationStyle: 'rect', rotation: 0 }
-        });
-        stations++;
-      } else if ((fl & 16) !== 0 && industries < 120) {
-        extractedFeatures.push({
-          id: nextId(),
-          kind: 'point',
-          type: 'sym_factory',
-          x: wx,
-          y: wy,
-          props: { label: '' }
-        });
-        industries++;
+  const industryClusters = extractPointClusters(industryCount, GRID, worldW, worldH, 160);
+  for (const ind of industryClusters) {
+    extractedFeatures.push({
+      id: nextId(),
+      kind: 'point',
+      type: 'sym_factory',
+      x: ind.wx,
+      y: ind.wy,
+      props: { label: '' }
+    });
+  }
+
+  // Distribute town buildings proportionally across ALL dense urban cells across the full map
+  const houseCells = [];
+  for (let gy = 0; gy < GRID; gy++) {
+    for (let gx = 0; gx < GRID; gx++) {
+      const cnt = houseCount[gy * GRID + gx];
+      if (cnt > 0) houseCells.push({ gx, gy, cnt });
+    }
+  }
+  const maxBuildings = 680;
+  const bSize = Math.max(4, Math.min(9, Math.round((worldW / GRID) * 0.72)));
+  const bHeight = Math.max(3, Math.round(bSize * 0.75));
+  if (houseCells.length > 0) {
+    // Spatial-fair pick: sort by density or pick evenly with deterministic hash across whole map
+    const step = houseCells.length > maxBuildings ? houseCells.length / maxBuildings : 1;
+    // Prefer denser cells inside each stratified slice so towns keep core buildings everywhere
+    const placedBuckets = new Set();
+    for (let k = 0; k < Math.min(maxBuildings, houseCells.length); k++) {
+      const lo = Math.floor(k * step);
+      const hi = Math.min(houseCells.length, Math.floor((k + 1) * step) + 1);
+      let best = houseCells[lo];
+      for (let m = lo + 1; m < hi; m++) {
+        if (houseCells[m].cnt > best.cnt) best = houseCells[m];
       }
+      const key = `${Math.floor(best.gx / 2)},${Math.floor(best.gy / 2)}`;
+      if (houseCells.length > maxBuildings * 1.5 && placedBuckets.has(key)) continue;
+      placedBuckets.add(key);
+      extractedFeatures.push({
+        id: nextId(),
+        kind: 'building',
+        type: 'building',
+        x: Math.round((best.gx / (GRID - 1)) * worldW),
+        y: Math.round((best.gy / (GRID - 1)) * worldH),
+        w: bSize,
+        h: bHeight,
+        props: { shape: 'rect', rotation: 0, label: '' }
+      });
     }
   }
 

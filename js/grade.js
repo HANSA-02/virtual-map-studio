@@ -207,7 +207,7 @@ function sampleCurvePointAt(dense, cum, target) {
  * and return normalized [t0, t1] spans where ground grade exceeds allowed road limit.
  */
 export function evaluateRoadGradeSpans(terrain, roadFeature, dense, cum) {
-  if (!terrain || !roadFeature || !ROAD_GRADE_STANDARDS[roadFeature.type] || roadFeature.props?.tunnel) {
+  if (!terrain || !roadFeature || !ROAD_GRADE_STANDARDS[roadFeature.type] || roadFeature.props?.tunnel || roadFeature.props?.skipGradeWarning) {
     return { maxGradePct: 0, limitPct: 100, steepSpans: [] };
   }
   const totalLen = cum[cum.length - 1] || 0;
