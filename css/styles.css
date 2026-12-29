@@ -721,6 +721,27 @@ input, select, textarea {
   padding: 2px 4px;
 }
 
+.sea-step-hint {
+  margin-left: auto;
+  font-size: 10px;
+  font-weight: 700;
+  color: #355486;
+  background: rgba(61, 108, 185, 0.12);
+  padding: 1px 5px;
+  border-radius: 3px;
+}
+
+.terrain-intervals-bar {
+  padding-top: 2px;
+  border-top: 1px solid rgba(150, 171, 207, 0.35);
+  gap: 8px;
+}
+
+.terrain-intervals-bar .interval-select-wrap {
+  flex: 1;
+  justify-content: space-between;
+}
+
 /* 설명란 (Description & Property Inspector) */
 .description-section {
   flex: 1 1 32%;

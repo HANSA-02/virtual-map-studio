@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Virtual Map Studio</title>
   <link rel="icon" type="image/svg+xml" href="assets/logo.svg" />
-  <link rel="stylesheet" href="css/styles.css?v=22" />
+  <link rel="stylesheet" href="css/styles.css?v=23" />
 </head>
 <body>
   <div id="app">
@@ -125,13 +125,15 @@
 
           <div class="terrain-controls-grid">
             <div class="terrain-control-group">
-              <button id="btn-sea-up" class="terrain-action-btn" title="해수면을 높여 해안선을 상승시킵니다 (+10m)">
+              <button id="btn-sea-up" class="terrain-action-btn" title="해수면을 높여 해안선을 상승시킵니다 (+5m)">
                 <span class="tri tri-up-blue">▲</span>
                 <span data-i18n="seaUp">해안선상승</span>
+                <span class="sea-step-hint" id="sea-up-step">+5m</span>
               </button>
-              <button id="btn-sea-down" class="terrain-action-btn" title="해수면을 낮춰 해안선을 하락시킵니다 (-10m)">
+              <button id="btn-sea-down" class="terrain-action-btn" title="해수면을 낮춰 해안선을 하락시킵니다 (-5m)">
                 <span class="tri tri-down-blue">▼</span>
                 <span data-i18n="seaDown">해안선하락</span>
+                <span class="sea-step-hint" id="sea-down-step">-5m</span>
               </button>
             </div>
 
@@ -150,9 +152,21 @@
           <div class="terrain-subbar">
             <button id="btn-gen-terrain" class="sub-chip-btn" data-i18n="genTerrain" title="자연스러운 산지와 해안선 지형을 자동 생성합니다">자동 지형</button>
             <button id="btn-clear-terrain" class="sub-chip-btn" data-i18n="clearTerrain" title="지형을 평평한 백지로 초기화합니다">지형 평탄화</button>
+          </div>
+          <div class="terrain-subbar terrain-intervals-bar">
+            <label class="interval-select-wrap" id="wrap-sea-step" title="해안선 상승·하락 단위">
+              <span data-i18n="seaStepLabel">해안선</span>
+              <select id="select-sea-step">
+                <option value="1">1m</option>
+                <option value="5" selected>5m</option>
+                <option value="10">10m</option>
+                <option value="20">20m</option>
+              </select>
+            </label>
             <label class="interval-select-wrap" title="등고선 간격">
-              <span data-i18n="intervalLabel">간격</span>
+              <span data-i18n="intervalLabel">등고선</span>
               <select id="select-contour-interval">
+                <option value="5">5m</option>
                 <option value="10" selected>10m</option>
                 <option value="20">20m</option>
                 <option value="50">50m</option>
@@ -383,6 +397,6 @@
     </div>
   </div>
 
-  <script type="module" src="js/app.js?v=31"></script>
+  <script type="module" src="js/app.js?v=32"></script>
 </body>
 </html>

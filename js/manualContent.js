@@ -32,9 +32,9 @@ const MANUAL_DATA = {
         title: '지형 · 해안선 · 등고선 제어',
         summary: '해수면 조절과 브러시 조각으로 해안선, 산지, 계곡, 평야의 등고선을 실시간 생성합니다.',
         items: [
-          { label: '해안선 상승 / 하락', text: '전체 해수면 높이를 ±10m 단위로 조절해 해안선과 섬, 내륙 저수지·호수의 윤곽을 즉시 바꿉니다.' },
+          { label: '해안선 상승 / 하락', text: '전체 해수면 높이를 <b>5m</b>(1m · 5m · 10m · 20m 선택 가능) 단위로 조절해 해안선과 섬, 내륙 저수지·호수의 윤곽을 즉시 바꿉니다.' },
           { label: '등고선 상승 / 하락 브러시', text: '지도를 클릭·드래그해 산을 솟아오르게 하거나 골짜기를 파냅니다. 설명란에서 브러시 크기·강도와 <b>원형 / 타원형(각도·비율) / 직선형(능선·계곡 드래그)</b> 모양을 고를 수 있습니다.' },
-          { label: '등고선 간격 · 수동 등고선', text: '등고선 간격을 <b>10m / 20m / 50m</b>로 변경하거나, 팔레트의 <b>수동등고선</b> 도구로 원하는 고도선의 등고선을 직접 그릴 수 있습니다.' },
+          { label: '등고선 간격 · 수동 등고선', text: '등고선 간격을 <b>5m / 10m / 20m / 50m</b>로 변경하거나, 팔레트의 <b>수동등고선</b> 도구로 원하는 고도선의 등고선을 직접 그릴 수 있습니다.' },
           { label: '자동 지형 · 평탄화', text: '<b>자동 지형</b>으로 자연스러운 산맥과 해안선을 한 번에 생성하고, <b>지형 평탄화</b>로 평평한 백지 상태로 되돌립니다.' }
         ]
       },
@@ -127,9 +127,9 @@ const MANUAL_DATA = {
         title: 'Terrain, Coastline & Contours',
         summary: 'Sculpt realistic mountains, valleys, and coastlines in real time.',
         items: [
-          { label: 'Sea Level Rise / Drop', text: 'Shift global sea level by ±10m to expand or shrink seas, bays, islands, and inland lakes.' },
+          { label: 'Sea Level Rise / Drop', text: 'Shift global sea level by <b>5m</b> (selectable 1m / 5m / 10m / 20m) to expand or shrink seas, bays, islands, and inland lakes.' },
           { label: 'Contour Sculpting Brushes', text: 'Click and drag to raise peaks or carve valleys. Switch brush shapes between <b>Circle, Ellipse (angle & ratio), and Linear</b> ridge/valley drags.' },
-          { label: 'Contour Interval & Manual Contours', text: 'Change contour spacing (<b>10m / 20m / 50m</b>) or draw custom contour lines manually with the palette tool.' },
+          { label: 'Contour Interval & Manual Contours', text: 'Change contour spacing (<b>5m / 10m / 20m / 50m</b>) or draw custom contour lines manually with the palette tool.' },
           { label: 'Generate & Flatten', text: 'Click <b>Generate</b> for natural relief or <b>Flatten</b> to reset to a clean blank elevation plane.' }
         ]
       },
@@ -218,8 +218,8 @@ const MANUAL_DATA = {
         title: '地形・海岸線・等高線コントロール',
         summary: '海面昇降とブラシ彫刻で海岸線や山の等高線をリアルタイムに生成します。',
         items: [
-          { label: '海岸線の上昇・下降', text: '海面高度を±10mずつ動かし、海・島・湖の輪郭を即座に変化させます。' },
-          { label: '等高線ブラシ形状', text: '<b>円形・楕円形(角度/比率)・直線型</b>の尾根/谷ドラッグを使い分け、等高線間隔(10m/20m/50m)や自動地形・平坦化もワンクリックで行えます。' }
+          { label: '海岸線の上昇・下降', text: '海面高度を<b>5m</b>(1m / 5m / 10m / 20m切替可)単位で動かし、海・島・湖の輪郭を即座に変化させます。' },
+          { label: '等高線ブラシ形状', text: '<b>円形・楕円形(角度/比率)・直線型</b>の尾根/谷ドラッグを使い分け、等高線間隔(5m/10m/20m/50m)や自動地形・平坦化もワンクリックで行えます。' }
         ]
       },
       {

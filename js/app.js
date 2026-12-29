@@ -2,8 +2,8 @@ import { CATEGORIES, SYMBOL_CATALOG, SYMBOL_MAP, SUBWAY_COLORS, UNOPENED_ELIGIBL
 import { TerrainEngine } from './terrain.js?v=9';
 import { renderMapScene, computeScaleBarInfo, flattenCurvePoints, getBuildingRotateHandle, getBridgeHalfSize, getBridgeResizeHandle, getBuildingResizeHandles, getBridgeBendHandle, getRoadShieldPose, getRoadLabelPose, getRoadLabelRotateHandle } from './renderer.js?v=26';
 import { buildSampleMap } from './sampleMap.js?v=4';
-import { getLang, setLang, t, getSymbolText } from './i18n.js?v=26';
-import { renderManualModalContent } from './manualContent.js?v=20';
+import { getLang, setLang, t, getSymbolText } from './i18n.js?v=27';
+import { renderManualModalContent } from './manualContent.js?v=21';
 import { BUILDING_SHAPES, findOverlappingBuildingCluster, mergeBuildings, isPointInBuilding } from './buildingGeometry.js?v=3';
 import { AUTO_BUILDING_ZONE_TYPES, generateZoneContent } from './zoneGenerator.js?v=7';
 import { ROAD_GRADE_STANDARDS, ROAD_DECK_WIDTHS, evaluateRoadSegmentGrade, evaluateRoadGradeSpans, mergeBridgeSpans } from './grade.js?v=16';
@@ -52,6 +52,7 @@ class VirtualMapApp {
       zone_commercial: false
     };
     this.gradeLimitEnabled = true;
+    this.seaLevelStep = 5;
     this.brushRadius = 90;
     this.brushStrength = 14;
     this.brushShape = 'circle'; // 'circle' | 'ellipse' | 'line'
@@ -193,6 +194,11 @@ class VirtualMapApp {
       this.selectedIds = [];
       this.terrain.resizeDimensions(12, 9, false);
       this.features = buildSampleMap(this.terrain);
+      if (Number(data.seaLevelStep) > 0) {
+        this.seaLevelStep = Number(data.seaLevelStep);
+        const seaStepEl = document.getElementById('select-sea-step');
+        if (seaStepEl) seaStepEl.value = String(this.seaLevelStep);
+      }
       document.getElementById('select-contour-interval').value = String(this.terrain.contourInterval);
       this._updateTerrainReadout();
       this._updateMapSizeUI();
@@ -356,7 +362,7 @@ class VirtualMapApp {
     // Terrain Controls
     document.getElementById('btn-sea-up').addEventListener('click', () => {
       this.pushHistory();
-      this.terrain.seaLevel = Math.min(350, this.terrain.seaLevel + 10);
+      this.terrain.seaLevel = Math.min(350, this.terrain.seaLevel + this.seaLevelStep);
       this.terrain.dirty = true;
       this._updateTerrainReadout();
       this.render();
@@ -364,11 +370,20 @@ class VirtualMapApp {
 
     document.getElementById('btn-sea-down').addEventListener('click', () => {
       this.pushHistory();
-      this.terrain.seaLevel = Math.max(-150, this.terrain.seaLevel - 10);
+      this.terrain.seaLevel = Math.max(-150, this.terrain.seaLevel - this.seaLevelStep);
       this.terrain.dirty = true;
       this._updateTerrainReadout();
       this.render();
     });
+
+    const seaStepEl = document.getElementById('select-sea-step');
+    if (seaStepEl) {
+      seaStepEl.value = String(this.seaLevelStep);
+      seaStepEl.addEventListener('change', (e) => {
+        this.seaLevelStep = Math.max(1, Number(e.target.value) || 5);
+        this._updateTerrainReadout();
+      });
+    }
 
     document.getElementById('btn-contour-up').addEventListener('click', () => this._selectModeTool('terrain-up'));
     document.getElementById('btn-contour-down').addEventListener('click', () => this._selectModeTool('terrain-down'));
@@ -700,6 +715,15 @@ class VirtualMapApp {
 
   _updateTerrainReadout() {
     this.dom.terrainReadout.textContent = t('seaLevelReadout', { val: this.terrain.seaLevel });
+    const step = this.seaLevelStep || 5;
+    const upHint = document.getElementById('sea-up-step');
+    const downHint = document.getElementById('sea-down-step');
+    const upBtn = document.getElementById('btn-sea-up');
+    const downBtn = document.getElementById('btn-sea-down');
+    if (upHint) upHint.textContent = `+${step}m`;
+    if (downHint) downHint.textContent = `-${step}m`;
+    if (upBtn) upBtn.title = t('seaUpTitle', { step });
+    if (downBtn) downBtn.title = t('seaDownTitle', { step });
   }
 
   _updateDescriptionPanel() {
@@ -4176,6 +4200,7 @@ class VirtualMapApp {
       widthKm: this.terrain.widthKm,
       heightKm: this.terrain.heightKm,
       seaLevel: this.terrain.seaLevel,
+      seaLevelStep: this.seaLevelStep,
       contourInterval: this.terrain.contourInterval,
       gridCols: this.terrain.gridCols,
       gridRows: this.terrain.gridRows,
@@ -4255,6 +4280,11 @@ class VirtualMapApp {
         Object.assign(this.hiddenZoneColors, data.hiddenZoneColors);
       }
 
+      if (Number(data.seaLevelStep) > 0) {
+        this.seaLevelStep = Number(data.seaLevelStep);
+        const seaStepEl = document.getElementById('select-sea-step');
+        if (seaStepEl) seaStepEl.value = String(this.seaLevelStep);
+      }
       document.getElementById('select-contour-interval').value = String(this.terrain.contourInterval);
       this._updateTerrainReadout();
       this._updateMapSizeUI();
