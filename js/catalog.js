@@ -105,13 +105,13 @@ export const SYMBOL_CATALOG = [
   },
   {
     id: 'zone_park',
-    name: '근린공원 (숲 영역)',
+    name: '근린공원',
     shortName: '근린공원',
     category: 'basic',
     origin: '우리나라 기호',
     drawMode: 'polygon',
     defaultProps: { label: '근린공원', hideColor: false },
-    description: '녹색 공원 영역과 숲(수목) 기호가 함께 표기되는 일반 근린공원·도시 숲 구역을 그립니다.'
+    description: '녹색 공원 영역 중앙에 도립공원과 같은 녹색 삼각형 기호 하나가 표기되는 일반 근린공원을 그립니다.'
   },
   {
     id: 'zone_water',
@@ -1138,17 +1138,13 @@ function drawZonePreview(ctx, id, cx, cy, rx, ry) {
       ctx.strokeStyle = '#5c9c4a';
       ctx.lineWidth = 1.3;
       ctx.stroke();
-      ctx.fillStyle = '#3f7d34';
-      [
-        [cx - 4.5, cy - 1.5],
-        [cx + 4.5, cy - 1.2],
-        [cx, cy + 2.2]
-      ].forEach(([tx, ty]) => {
-        ctx.beginPath();
-        ctx.arc(tx, ty - 1.5, 2.2, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillRect(tx - 0.5, ty + 0.4, 1, 2);
-      });
+      ctx.fillStyle = '#16a34a';
+      ctx.beginPath();
+      ctx.moveTo(cx, cy - 4.2);
+      ctx.lineTo(cx - 4, cy + 3.2);
+      ctx.lineTo(cx + 4, cy + 3.2);
+      ctx.closePath();
+      ctx.fill();
       break;
     case 'zone_water':
       ctx.fillStyle = '#bce2f7';

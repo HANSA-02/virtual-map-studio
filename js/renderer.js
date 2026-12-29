@@ -4,8 +4,8 @@
  * dynamic water/coastlines, buildings, zones, boundaries, symbols, and halo typography.
  */
 
-import { drawPointSymbol } from './catalog.js?v=26';
-import { t } from './i18n.js?v=26';
+import { drawPointSymbol } from './catalog.js?v=27';
+import { t } from './i18n.js?v=29';
 import { traceLocalBuildingPath } from './buildingGeometry.js?v=5';
 import { evaluateRoadGradeSpans } from './grade.js?v=17';
 
@@ -723,57 +723,19 @@ function drawZoneFeature(ctx, f, state = null) {
     }
   }
 
-  // Always draw forest tree symbols clipped inside Neighborhood Park polygons
+  // Draw a single green triangle symbol (same style as Provincial Park) at Neighborhood Park center
   if (f.type === 'zone_park') {
+    const c = getPolygonCentroid(f.points);
+    const triY = f.props?.label ? c.y - 8 : c.y;
     ctx.save();
-    tracePolyline(ctx, f.points, false, true);
-    ctx.clip();
-    const xs = f.points.map((p) => p.x);
-    const ys = f.points.map((p) => p.y);
-    const minX = Math.min(...xs);
-    const maxX = Math.max(...xs);
-    const minY = Math.min(...ys);
-    const maxY = Math.max(...ys);
-    const stepX = 34;
-    const stepY = 28;
-    const startCol = Math.floor(minX / stepX);
-    const endCol = Math.ceil(maxX / stepX);
-    const startRow = Math.floor(minY / stepY);
-    const endRow = Math.ceil(maxY / stepY);
-
-    for (let row = startRow; row <= endRow; row++) {
-      for (let col = startCol; col <= endCol; col++) {
-        const h1 = Math.abs(Math.sin(col * 12.9898 + row * 78.233) * 43758.5453) % 1;
-        const h2 = Math.abs(Math.sin(col * 39.346 + row * 11.135) * 24634.6345) % 1;
-        if (h1 < 0.22) continue;
-        const tx = col * stepX + (row % 2 ? stepX * 0.5 : 0) + (h1 - 0.5) * 14;
-        const ty = row * stepY + (h2 - 0.5) * 10;
-
-        ctx.fillStyle = 'rgba(63, 125, 52, 0.55)';
-        ctx.strokeStyle = 'rgba(46, 98, 37, 0.65)';
-        ctx.lineWidth = 0.8;
-        if (h2 < 0.52) {
-          ctx.beginPath();
-          ctx.arc(tx, ty - 2.5, 4.2, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.stroke();
-          ctx.fillRect(tx - 0.8, ty + 1.5, 1.6, 3.2);
-        } else {
-          ctx.beginPath();
-          ctx.moveTo(tx, ty - 7.2);
-          ctx.lineTo(tx + 4.3, ty - 0.8);
-          ctx.lineTo(tx + 1.8, ty - 0.8);
-          ctx.lineTo(tx + 4.8, ty + 3.2);
-          ctx.lineTo(tx - 4.8, ty + 3.2);
-          ctx.lineTo(tx - 1.8, ty - 0.8);
-          ctx.lineTo(tx - 4.3, ty - 0.8);
-          ctx.closePath();
-          ctx.fill();
-          ctx.stroke();
-          ctx.fillRect(tx - 0.8, ty + 3.2, 1.6, 2.4);
-        }
-      }
-    }
+    ctx.translate(c.x, triY);
+    ctx.fillStyle = '#16a34a';
+    ctx.beginPath();
+    ctx.moveTo(0, -6.8);
+    ctx.lineTo(-6.2, 4.5);
+    ctx.lineTo(6.2, 4.5);
+    ctx.closePath();
+    ctx.fill();
     ctx.restore();
   }
 
@@ -781,11 +743,12 @@ function drawZoneFeature(ctx, f, state = null) {
   // Optional centered zone label
   if (f.props?.label) {
     const c = getPolygonCentroid(f.points);
+    const labelY = f.type === 'zone_park' ? c.y + 8 : c.y;
     drawHaloText(
       ctx,
       f.props.label,
       c.x,
-      c.y,
+      labelY,
       f.type === 'zone_water' ? '#16669c' : '#334155',
       13,
       f.type === 'zone_water' ? 'italic 700' : '600'
