@@ -282,13 +282,18 @@ export function evaluateRoadGradeSpans(terrain, roadFeature, dense, cum) {
 export function mergeBridgeSpans(existing = [], additions = []) {
   const all = [...existing, ...additions]
     .filter((sp) => sp && Number.isFinite(sp.t0) && Number.isFinite(sp.t1) && sp.t1 > sp.t0)
-    .map((sp) => ({ t0: Math.max(0, sp.t0), t1: Math.min(1, sp.t1) }))
+    .map((sp) => ({
+      t0: Math.max(0, sp.t0),
+      t1: Math.min(1, sp.t1),
+      ...(sp.overpass ? { overpass: true } : {})
+    }))
     .sort((a, b) => a.t0 - b.t0);
   const out = [];
   for (const sp of all) {
     const prev = out[out.length - 1];
     if (prev && sp.t0 - prev.t1 <= 0.03) {
       prev.t1 = Math.max(prev.t1, sp.t1);
+      if (sp.overpass) prev.overpass = true;
     } else {
       out.push({ ...sp });
     }

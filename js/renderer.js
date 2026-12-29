@@ -4,8 +4,8 @@
  * dynamic water/coastlines, buildings, zones, boundaries, symbols, and halo typography.
  */
 
-import { drawPointSymbol } from './catalog.js?v=24';
-import { t } from './i18n.js?v=24';
+import { drawPointSymbol } from './catalog.js?v=25';
+import { t } from './i18n.js?v=25';
 import { traceLocalBuildingPath } from './buildingGeometry.js?v=5';
 import { evaluateRoadGradeSpans } from './grade.js?v=15';
 
@@ -958,62 +958,50 @@ function drawTunnelPortal(ctx, x, y, outwardAngle, halfSpan, strokeColor) {
   ctx.restore();
 }
 
-function drawAllTunnels(ctx, features) {
-  const tunnels = features.filter(
-    (f) => f.kind === 'line' && f.props?.tunnel && f.points?.length >= 2 && (ROAD_STYLES[f.type] || f.type?.startsWith('rail_'))
-  );
-  if (tunnels.length === 0) return;
+function drawTunnelSegment(ctx, f, dense, showDecorations = true) {
+  if (dense.length < 2) return;
+  const st = ROAD_STYLES[f.type];
+  const isUnopened = !!f.props?.unopened;
+  const halfW = st ? st.outerW * 0.46 : f.type === 'rail_single' ? 2.4 : 2.8;
+  const { left, right } = buildOffsetPolylines(dense, halfW);
 
-  for (const f of tunnels) {
-    const smooth = f.props?.smooth !== false;
-    const dense = flattenCurvePoints(f.points, smooth, 14);
-    if (dense.length < 2) continue;
+  ctx.save();
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'butt';
+  if (isUnopened) ctx.globalAlpha = 0.72;
 
-    const st = ROAD_STYLES[f.type];
-    const isUnopened = !!f.props?.unopened;
-    const halfW = st ? st.outerW * 0.46 : f.type === 'rail_single' ? 2.4 : 2.8;
-    const { left, right } = buildOffsetPolylines(dense, halfW);
+  ctx.strokeStyle = 'rgba(252, 252, 247, 0.56)';
+  ctx.lineWidth = halfW * 1.9;
+  traceDensePoints(ctx, dense);
+  ctx.stroke();
 
-    ctx.save();
-    ctx.lineJoin = 'round';
-    ctx.lineCap = 'butt';
-    if (isUnopened) ctx.globalAlpha = 0.72;
+  const wallColor = st ? '#334155' : f.type === 'rail_subway' ? (f.props?.color || '#9333ea') : f.type === 'rail_hsr' ? '#1d4ed8' : '#1f2937';
+  ctx.strokeStyle = wallColor;
+  ctx.lineWidth = st ? Math.max(1.05, (st.outerW - st.innerW) * 0.42) : 1.1;
+  ctx.setLineDash([6, 4.5]);
+  traceDensePoints(ctx, left);
+  ctx.stroke();
+  traceDensePoints(ctx, right);
+  ctx.stroke();
 
-    // Subtle paper veil under bore so contours drawn afterwards pop clearly
-    ctx.strokeStyle = 'rgba(252, 252, 247, 0.48)';
-    ctx.lineWidth = halfW * 1.9;
+  if (f.type === 'road_expressway' || !st) {
+    ctx.strokeStyle = st ? '#64748b' : wallColor;
+    ctx.lineWidth = st ? 1.0 : 1.4;
+    ctx.setLineDash(st ? [6, 4.5] : [4, 5]);
     traceDensePoints(ctx, dense);
     ctx.stroke();
+  }
 
-    // Parallel dashed tunnel casing walls
-    const wallColor = st ? '#334155' : f.type === 'rail_subway' ? (f.props?.color || '#9333ea') : f.type === 'rail_hsr' ? '#1d4ed8' : '#1f2937';
-    ctx.strokeStyle = wallColor;
-    ctx.lineWidth = st ? Math.max(1.05, (st.outerW - st.innerW) * 0.42) : 1.1;
-    ctx.setLineDash([6, 4.5]);
-    traceDensePoints(ctx, left);
-    ctx.stroke();
-    traceDensePoints(ctx, right);
-    ctx.stroke();
+  const p0 = dense[0];
+  const p1 = dense[1];
+  const pn = dense[dense.length - 1];
+  const pPrev = dense[dense.length - 2];
+  const startOutAngle = Math.atan2(p0.y - p1.y, p0.x - p1.x);
+  const endOutAngle = Math.atan2(pn.y - pPrev.y, pn.x - pPrev.x);
+  drawTunnelPortal(ctx, p0.x, p0.y, startOutAngle, halfW, '#1e293b');
+  drawTunnelPortal(ctx, pn.x, pn.y, endOutAngle, halfW, '#1e293b');
 
-    // Expressway or rail centerline dashes
-    if (f.type === 'road_expressway' || !st) {
-      ctx.strokeStyle = st ? '#64748b' : wallColor;
-      ctx.lineWidth = st ? 1.0 : 1.4;
-      ctx.setLineDash(st ? [6, 4.5] : [4, 5]);
-      traceDensePoints(ctx, dense);
-      ctx.stroke();
-    }
-
-    // Tunnel portals facing outward toward the surface approaches
-    const p0 = dense[0];
-    const p1 = dense[1];
-    const pn = dense[dense.length - 1];
-    const pPrev = dense[dense.length - 2];
-    const startOutAngle = Math.atan2(p0.y - p1.y, p0.x - p1.x);
-    const endOutAngle = Math.atan2(pn.y - pPrev.y, pn.x - pPrev.x);
-    drawTunnelPortal(ctx, p0.x, p0.y, startOutAngle, halfW, '#1e293b');
-    drawTunnelPortal(ctx, pn.x, pn.y, endOutAngle, halfW, '#1e293b');
-
+  if (showDecorations) {
     if (f.props?.routeNo && st) {
       const sp = getRoadShieldPose(f);
       drawRouteShield(ctx, f.type, String(f.props.routeNo), sp.x, sp.y, f.props?.shieldStyle, f.props?.shieldScale);
@@ -1021,8 +1009,37 @@ function drawAllTunnels(ctx, features) {
     if (f.props?.label) {
       drawRoadNameText(ctx, f, '#1e293b', 11.5, '700');
     }
+  }
 
-    ctx.restore();
+  ctx.restore();
+}
+
+function drawAllTunnels(ctx, features) {
+  const lines = features.filter(
+    (f) => f.kind === 'line' && f.points?.length >= 2 && (ROAD_STYLES[f.type] || f.type?.startsWith('rail_'))
+  );
+  if (lines.length === 0) return;
+
+  for (const f of lines) {
+    if (f.props?.tunnel) {
+      const smooth = f.props?.smooth !== false;
+      const dense = flattenCurvePoints(f.points, smooth, 14);
+      drawTunnelSegment(ctx, f, dense, true);
+    } else if (Array.isArray(f.props?.tunnelSpans) && f.props.tunnelSpans.length > 0) {
+      const smooth = f.props?.smooth !== false;
+      const dense = flattenCurvePoints(f.points, smooth, 16);
+      if (dense.length < 2) continue;
+      const cum = computeCumArc(dense);
+      const totalLen = cum[cum.length - 1] || 0;
+      if (totalLen < 6) continue;
+      for (const sp of f.props.tunnelSpans) {
+        const sA = Math.max(0, Number(sp.t0) || 0) * totalLen;
+        const sB = Math.min(1, Number(sp.t1) || 0) * totalLen;
+        if (sB - sA < 4) continue;
+        const spanDense = sliceArcPoints(dense, cum, sA, sB);
+        drawTunnelSegment(ctx, f, spanDense, false);
+      }
+    }
   }
 }
 
@@ -1037,6 +1054,7 @@ function drawRoadPassGroup(ctx, roads, isUnopened) {
   // Pass 1: Outer Casings
   for (const r of roads) {
     const st = ROAD_STYLES[r.type];
+    ctx.lineCap = r._buttCap ? 'butt' : isUnopened ? 'butt' : 'round';
     ctx.strokeStyle = st.outer;
     ctx.lineWidth = st.outerW;
     tracePolyline(ctx, r.points, r.props?.smooth !== false, false);
@@ -1046,6 +1064,7 @@ function drawRoadPassGroup(ctx, roads, isUnopened) {
   // Pass 2: Inner Road Cores
   for (const r of roads) {
     const st = ROAD_STYLES[r.type];
+    ctx.lineCap = r._buttCap ? 'butt' : isUnopened ? 'butt' : 'round';
     ctx.strokeStyle = isUnopened ? '#fcfcf7' : st.inner;
     ctx.lineWidth = st.innerW;
     tracePolyline(ctx, r.points, r.props?.smooth !== false, false);
@@ -1056,6 +1075,7 @@ function drawRoadPassGroup(ctx, roads, isUnopened) {
   for (const r of roads) {
     const st = ROAD_STYLES[r.type];
     if (!st.center) continue;
+    ctx.lineCap = r._buttCap ? 'butt' : isUnopened ? 'butt' : 'round';
     ctx.strokeStyle = st.center;
     ctx.lineWidth = st.centerW;
     tracePolyline(ctx, r.points, r.props?.smooth !== false, false);
@@ -1098,9 +1118,15 @@ function sliceArcPoints(dense, cum, sStart, sEnd) {
   return out;
 }
 
-function drawRoadBridgeSpans(ctx, feature) {
-  const spans = feature.props?.bridgeSpans;
-  if (!Array.isArray(spans) || spans.length === 0) return;
+function drawRoadBridgeSpans(ctx, feature, onlyOverpass = false, skipOverpass = false) {
+  const rawSpans = feature.props?.bridgeSpans;
+  if (!Array.isArray(rawSpans) || rawSpans.length === 0) return;
+  const spans = rawSpans.filter((sp) => {
+    if (onlyOverpass && !sp.overpass) return false;
+    if (skipOverpass && sp.overpass) return false;
+    return true;
+  });
+  if (spans.length === 0) return;
   const pts = feature._fullPoints || feature.points;
   const smooth = feature._fullSmooth != null ? feature._fullSmooth : feature.props?.smooth !== false;
   const dense = flattenCurvePoints(pts, smooth, 18);
@@ -1213,6 +1239,25 @@ function drawSteepRoadWarnings(ctx, features, terrain, zoom) {
   }
 }
 
+function getSurfaceIntervals(tunnelSpans = []) {
+  const sorted = tunnelSpans
+    .filter((sp) => sp && Number.isFinite(sp.t0) && Number.isFinite(sp.t1) && sp.t1 > sp.t0)
+    .map((sp) => ({ t0: Math.max(0, sp.t0), t1: Math.min(1, sp.t1) }))
+    .sort((a, b) => a.t0 - b.t0);
+  const intervals = [];
+  let cursor = 0;
+  for (const sp of sorted) {
+    if (sp.t0 > cursor + 0.002) {
+      intervals.push({ t0: cursor, t1: sp.t0 });
+    }
+    cursor = Math.max(cursor, sp.t1);
+  }
+  if (cursor < 0.998) {
+    intervals.push({ t0: cursor, t1: 1 });
+  }
+  return intervals;
+}
+
 function drawSurfaceTransportation(ctx, features) {
   const surfaceLines = features.filter(
     (f) => f.kind === 'line' && !f.props?.tunnel && f.points?.length >= 2 && (ROAD_STYLES[f.type] || f.type?.startsWith('rail_'))
@@ -1228,6 +1273,31 @@ function drawSurfaceTransportation(ctx, features) {
   for (const f of surfaceLines) {
     const sz = Number(f.props?.startZ ?? f.props?.zLevel) || 0;
     const ez = Number(f.props?.endZ ?? f.props?.zLevel) || 0;
+    const tunnelSpans = Array.isArray(f.props?.tunnelSpans) ? f.props.tunnelSpans : [];
+
+    if (tunnelSpans.length > 0) {
+      const dense = flattenCurvePoints(f.points, f.props?.smooth !== false, 16);
+      const cum = computeCumArc(dense);
+      const totalLen = cum[cum.length - 1] || 0;
+      const intervals = getSurfaceIntervals(tunnelSpans);
+      intervals.forEach((iv, idx) => {
+        const sub = sliceArcPoints(dense, cum, iv.t0 * totalLen, iv.t1 * totalLen);
+        if (sub.length < 2) return;
+        const z = (iv.t0 + iv.t1) * 0.5 < 0.5 ? sz : ez;
+        const isLast = idx === intervals.length - 1;
+        pushToBucket(z, {
+          ...f,
+          points: sub,
+          props: { ...f.props, smooth: false },
+          _buttCap: true,
+          _drawLabel: isLast,
+          _fullPoints: f.points,
+          _fullSmooth: f.props?.smooth !== false
+        });
+      });
+      continue;
+    }
+
     if (sz === ez) {
       pushToBucket(sz, { ...f, _drawLabel: true, _fullPoints: f.points, _fullSmooth: f.props?.smooth !== false });
     } else {
@@ -1251,6 +1321,7 @@ function drawSurfaceTransportation(ctx, features) {
   }
 
   const zLevels = [...levelBuckets.keys()].sort((a, b) => a - b);
+  const overpassItems = [];
 
   for (const z of zLevels) {
     const inLevel = levelBuckets.get(z);
@@ -1264,7 +1335,10 @@ function drawSurfaceTransportation(ctx, features) {
 
       for (const r of roads) {
         if (r._drawLabel && r.props?.bridgeSpans?.length) {
-          drawRoadBridgeSpans(ctx, r);
+          drawRoadBridgeSpans(ctx, r, false, true);
+          if (r.props.bridgeSpans.some((sp) => sp.overpass)) {
+            overpassItems.push(r);
+          }
         }
       }
 
@@ -1288,8 +1362,41 @@ function drawSurfaceTransportation(ctx, features) {
       if (f.type && f.type.startsWith('rail_')) {
         drawRailway(ctx, f);
         if (f._drawLabel && f.props?.bridgeSpans?.length) {
-          drawRoadBridgeSpans(ctx, f);
+          drawRoadBridgeSpans(ctx, f, false, true);
+          if (f.props.bridgeSpans.some((sp) => sp.overpass)) {
+            overpassItems.push(f);
+          }
         }
+      }
+    }
+  }
+
+  // Render elevated overpass bridge spans cleanly above intersecting lower lines
+  if (overpassItems.length > 0) {
+    for (const f of overpassItems) {
+      const pts = f._fullPoints || f.points;
+      const smooth = f._fullSmooth != null ? f._fullSmooth : f.props?.smooth !== false;
+      const dense = flattenCurvePoints(pts, smooth, 18);
+      if (dense.length < 2) continue;
+      const cum = computeCumArc(dense);
+      const totalLen = cum[cum.length - 1] || 0;
+      const spans = (f.props?.bridgeSpans || []).filter((sp) => sp.overpass);
+      const sliceFeats = [];
+      for (const sp of spans) {
+        const sA = Math.max(0, Number(sp.t0) || 0) * totalLen;
+        const sB = Math.min(1, Number(sp.t1) || 0) * totalLen;
+        if (sB - sA < 4) continue;
+        const sub = sliceArcPoints(dense, cum, sA, sB);
+        if (sub.length < 2) continue;
+        sliceFeats.push({ ...f, points: sub, props: { ...f.props, smooth: false }, _buttCap: true });
+      }
+      if (sliceFeats.length > 0) {
+        if (ROAD_STYLES[f.type]) {
+          drawRoadPassGroup(ctx, sliceFeats, !!f.props?.unopened);
+        } else {
+          for (const sf of sliceFeats) drawRailway(ctx, sf);
+        }
+        drawRoadBridgeSpans(ctx, f, true, false);
       }
     }
   }

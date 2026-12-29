@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Virtual Map Studio</title>
   <link rel="icon" type="image/svg+xml" href="assets/logo.svg" />
-  <link rel="stylesheet" href="css/styles.css?v=20" />
+  <link rel="stylesheet" href="css/styles.css?v=21" />
 </head>
 <body>
   <div id="app">
@@ -217,6 +217,16 @@
               <button id="btn-prompt-dismiss" class="hud-btn cancel" data-i18n="promptDismiss">유지 (닫기)</button>
             </div>
 
+            <!-- Post-Draw Rail-Road Crossing Prompt -->
+            <div class="crossing-prompt-bar hidden" id="crossing-prompt-bar">
+              <span class="crossing-prompt-dot"></span>
+              <span id="crossing-prompt-text"></span>
+              <button id="btn-crossing-overpass" class="hud-btn viaduct-btn" data-i18n="crossingOverpassBtn">고가</button>
+              <button id="btn-crossing-tunnel" class="hud-btn tunnel-choice-btn" data-i18n="crossingTunnelBtn">터널</button>
+              <button id="btn-crossing-level" class="hud-btn crossing-sign-btn" data-i18n="crossingLevelBtn">철도건널목</button>
+              <button id="btn-crossing-dismiss" class="hud-btn cancel" data-i18n="promptDismiss">유지 (닫기)</button>
+            </div>
+
             <!-- Top-Left Canvas Controls (Zoom & Cursor Telemetry) -->
             <div class="canvas-overlay-tl">
               <div class="zoom-controls">
@@ -373,6 +383,6 @@
     </div>
   </div>
 
-  <script type="module" src="js/app.js?v=27"></script>
+  <script type="module" src="js/app.js?v=28"></script>
 </body>
 </html>

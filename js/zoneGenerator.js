@@ -1,4 +1,4 @@
-import { flattenCurvePoints } from './renderer.js?v=24';
+import { flattenCurvePoints } from './renderer.js?v=25';
 
 export const AUTO_BUILDING_ZONE_TYPES = new Set([
   'zone_apartment',

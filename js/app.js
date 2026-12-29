@@ -1,12 +1,12 @@
-import { CATEGORIES, SYMBOL_CATALOG, SYMBOL_MAP, SUBWAY_COLORS, UNOPENED_ELIGIBLE_TYPES, drawSymbolThumbnail } from './catalog.js?v=24';
+import { CATEGORIES, SYMBOL_CATALOG, SYMBOL_MAP, SUBWAY_COLORS, UNOPENED_ELIGIBLE_TYPES, drawSymbolThumbnail } from './catalog.js?v=25';
 import { TerrainEngine } from './terrain.js?v=9';
-import { renderMapScene, computeScaleBarInfo, flattenCurvePoints, getBuildingRotateHandle, getBridgeHalfSize, getBridgeResizeHandle, getBuildingResizeHandles, getBridgeBendHandle, getRoadShieldPose, getRoadLabelPose, getRoadLabelRotateHandle } from './renderer.js?v=24';
+import { renderMapScene, computeScaleBarInfo, flattenCurvePoints, getBuildingRotateHandle, getBridgeHalfSize, getBridgeResizeHandle, getBuildingResizeHandles, getBridgeBendHandle, getRoadShieldPose, getRoadLabelPose, getRoadLabelRotateHandle } from './renderer.js?v=25';
 import { buildSampleMap } from './sampleMap.js?v=4';
-import { getLang, setLang, t, getSymbolText } from './i18n.js?v=24';
+import { getLang, setLang, t, getSymbolText } from './i18n.js?v=25';
 import { renderManualModalContent } from './manualContent.js?v=20';
 import { BUILDING_SHAPES, findOverlappingBuildingCluster, mergeBuildings, isPointInBuilding } from './buildingGeometry.js?v=3';
-import { AUTO_BUILDING_ZONE_TYPES, generateZoneContent } from './zoneGenerator.js?v=3';
-import { ROAD_GRADE_STANDARDS, ROAD_DECK_WIDTHS, evaluateRoadSegmentGrade, evaluateRoadGradeSpans, mergeBridgeSpans } from './grade.js?v=15';
+import { AUTO_BUILDING_ZONE_TYPES, generateZoneContent } from './zoneGenerator.js?v=4';
+import { ROAD_GRADE_STANDARDS, ROAD_DECK_WIDTHS, evaluateRoadSegmentGrade, evaluateRoadGradeSpans, mergeBridgeSpans } from './grade.js?v=16';
 import {
   detectExternalFileKind,
   decodePngHeightmap,
@@ -139,6 +139,12 @@ class VirtualMapApp {
       gradePromptText: document.getElementById('grade-prompt-text'),
       btnPromptViaduct: document.getElementById('btn-prompt-viaduct'),
       btnPromptDismiss: document.getElementById('btn-prompt-dismiss'),
+      crossingPromptBar: document.getElementById('crossing-prompt-bar'),
+      crossingPromptText: document.getElementById('crossing-prompt-text'),
+      btnCrossingOverpass: document.getElementById('btn-crossing-overpass'),
+      btnCrossingTunnel: document.getElementById('btn-crossing-tunnel'),
+      btnCrossingLevel: document.getElementById('btn-crossing-level'),
+      btnCrossingDismiss: document.getElementById('btn-crossing-dismiss'),
       scaleRatioText: document.getElementById('scale-ratio-text'),
       scaleSegments: document.getElementById('scale-segments'),
       scaleLabels: document.getElementById('scale-labels'),
@@ -414,6 +420,18 @@ class VirtualMapApp {
     });
     this.dom.btnPromptDismiss.addEventListener('click', () => {
       this._hideGradePrompt();
+    });
+    this.dom.btnCrossingOverpass.addEventListener('click', () => {
+      this.applyRailRoadCrossingChoice('overpass');
+    });
+    this.dom.btnCrossingTunnel.addEventListener('click', () => {
+      this.applyRailRoadCrossingChoice('tunnel');
+    });
+    this.dom.btnCrossingLevel.addEventListener('click', () => {
+      this.applyRailRoadCrossingChoice('crossing');
+    });
+    this.dom.btnCrossingDismiss.addEventListener('click', () => {
+      this._hideCrossingPrompt();
     });
 
     // Canvas Mouse / Wheel / Keyboard Events
@@ -813,6 +831,22 @@ class VirtualMapApp {
             clrRow.className = 'prop-actions';
             clrRow.appendChild(clrBtn);
             card.appendChild(clrRow);
+          }
+          if (selectedFeature.props?.tunnelSpans?.length > 0) {
+            const clrTunBtn = document.createElement('button');
+            clrTunBtn.type = 'button';
+            clrTunBtn.className = 'prop-btn';
+            clrTunBtn.textContent = t('propClearTunnelSpans');
+            clrTunBtn.addEventListener('click', () => {
+              this.pushHistory();
+              delete selectedFeature.props.tunnelSpans;
+              this._updateDescriptionPanel();
+              this.render();
+            });
+            const clrTunRow = document.createElement('div');
+            clrTunRow.className = 'prop-actions';
+            clrTunRow.appendChild(clrTunBtn);
+            card.appendChild(clrTunRow);
           }
           if (selectedFeature.props?.shieldPos || selectedFeature.props?.labelPos || selectedFeature.props?.labelRot) {
             const rstBtn = document.createElement('button');
@@ -1457,6 +1491,8 @@ class VirtualMapApp {
       addNumberRow(t('propRotation'), 'rotation', -180, 180, 5);
     } else if (typeId === 'sym_dam') {
       addNumberRow(t('propRotation'), 'rotation', -180, 180, 5);
+    } else if (typeId === 'sym_crossing') {
+      addNumberRow(t('propSymbolScale'), 'scale', 0.6, 2.0, 0.1, 0.9);
     }
 
     if (typeId === 'river') {
@@ -2935,6 +2971,150 @@ class VirtualMapApp {
     this.dom.gradePromptBar.classList.add('hidden');
   }
 
+  _findRailRoadCrossings(targetFeature) {
+    if (
+      !targetFeature ||
+      targetFeature.kind !== 'line' ||
+      targetFeature.props?.tunnel ||
+      !targetFeature.points ||
+      targetFeature.points.length < 2
+    ) {
+      return [];
+    }
+    const isRail = targetFeature.type?.startsWith('rail_');
+    const isRoad = targetFeature.type?.startsWith('road_');
+    if (!isRail && !isRoad) return [];
+
+    const others = this.features.filter(
+      (f) =>
+        f !== targetFeature &&
+        f.kind === 'line' &&
+        !f.props?.tunnel &&
+        f.points?.length >= 2 &&
+        (isRail ? f.type?.startsWith('road_') : f.type?.startsWith('rail_'))
+    );
+    if (others.length === 0) return [];
+
+    const ptsA = flattenCurvePoints(targetFeature.points, targetFeature.props?.smooth !== false, 16);
+    if (ptsA.length < 2) return [];
+    const cumA = computeCumulativeArcLength(ptsA);
+    const totalLenA = cumA[cumA.length - 1] || 0;
+    if (totalLenA < 6) return [];
+
+    const ownHalfW = (ROAD_CROSSING_WIDTHS[targetFeature.type] || 6) * 0.5;
+    const existingBridges = Array.isArray(targetFeature.props?.bridgeSpans) ? targetFeature.props.bridgeSpans : [];
+    const existingTunnels = Array.isArray(targetFeature.props?.tunnelSpans) ? targetFeature.props.tunnelSpans : [];
+
+    const hits = [];
+    for (const other of others) {
+      const ptsB = flattenCurvePoints(other.points, other.props?.smooth !== false, 16);
+      if (ptsB.length < 2) continue;
+      const otherHalfW = (ROAD_CROSSING_WIDTHS[other.type] || 6) * 0.5;
+
+      for (let i = 0; i < ptsA.length - 1; i++) {
+        const a1 = ptsA[i];
+        const a2 = ptsA[i + 1];
+        for (let j = 0; j < ptsB.length - 1; j++) {
+          const b1 = ptsB[j];
+          const b2 = ptsB[j + 1];
+          const hit = segmentIntersection(a1, a2, b1, b2);
+          if (!hit) continue;
+
+          if (hits.some((h) => Math.hypot(h.x - hit.x, h.y - hit.y) < 22)) continue;
+          if (this.features.some((s) => s.type === 'sym_crossing' && Math.hypot(s.x - hit.x, s.y - hit.y) < 24)) continue;
+
+          const sHit = cumA[i] + hit.t * (cumA[i + 1] - cumA[i]);
+          const tHit = sHit / totalLenA;
+          if (existingBridges.some((sp) => tHit >= sp.t0 && tHit <= sp.t1)) continue;
+          if (existingTunnels.some((sp) => tHit >= sp.t0 && tHit <= sp.t1)) continue;
+
+          const angA = Math.atan2(a2.y - a1.y, a2.x - a1.x);
+          const angB = Math.atan2(b2.y - b1.y, b2.x - b1.x);
+          const sinTheta = Math.max(0.45, Math.abs(Math.sin(angA - angB)));
+          const halfSpan = Math.max(15, Math.min(44, (otherHalfW * 2 + ownHalfW * 1.4 + 12) / sinTheta * 0.5));
+          const t0 = Math.max(0, (sHit - halfSpan) / totalLenA);
+          const t1 = Math.min(1, (sHit + halfSpan) / totalLenA);
+          if (t1 - t0 < 0.002) continue;
+
+          // Compute neat offset beside crossing quadrant for level-crossing warning sign
+          const ua = { x: Math.cos(angA), y: Math.sin(angA) };
+          const ub = { x: Math.cos(angB), y: Math.sin(angB) };
+          let bx = ua.x + ub.x;
+          let by = ua.y + ub.y;
+          let bl = Math.hypot(bx, by);
+          if (bl < 0.25) {
+            bx = -ua.y;
+            by = ua.x;
+            bl = 1;
+          }
+          const offsetDist = Math.max(11, ownHalfW + otherHalfW + 5);
+          hits.push({
+            x: hit.x,
+            y: hit.y,
+            signX: Math.round((hit.x + (bx / bl) * offsetDist) * 10) / 10,
+            signY: Math.round((hit.y + (by / bl) * offsetDist) * 10) / 10,
+            t0: Number(t0.toFixed(4)),
+            t1: Number(t1.toFixed(4))
+          });
+        }
+      }
+    }
+    return hits;
+  }
+
+  _checkRailRoadCrossingPrompt(feature) {
+    const crossings = this._findRailRoadCrossings(feature);
+    if (crossings.length > 0) {
+      this._crossingPromptData = { feature, crossings };
+      this.dom.crossingPromptText.textContent = t('crossingPromptQuestion', { n: crossings.length });
+      this.dom.crossingPromptBar.classList.remove('hidden');
+    } else {
+      this._hideCrossingPrompt();
+    }
+  }
+
+  _hideCrossingPrompt() {
+    this._crossingPromptData = null;
+    this.dom.crossingPromptBar.classList.add('hidden');
+  }
+
+  applyRailRoadCrossingChoice(mode) {
+    const data = this._crossingPromptData;
+    if (!data || !data.feature || !data.crossings?.length) {
+      this._hideCrossingPrompt();
+      return;
+    }
+    const { feature, crossings } = data;
+    this.pushHistory();
+    if (!feature.props) feature.props = {};
+
+    if (mode === 'overpass') {
+      const spans = crossings.map((c) => ({ t0: c.t0, t1: c.t1, overpass: true }));
+      feature.props.bridgeSpans = mergeBridgeSpans(feature.props.bridgeSpans || [], spans);
+    } else if (mode === 'tunnel') {
+      const spans = crossings.map((c) => ({ t0: c.t0, t1: c.t1 }));
+      feature.props.tunnelSpans = mergeBridgeSpans(feature.props.tunnelSpans || [], spans);
+    } else if (mode === 'crossing') {
+      for (const c of crossings) {
+        if (this.features.some((s) => s.type === 'sym_crossing' && Math.hypot(s.x - c.signX, s.y - c.signY) < 16)) {
+          continue;
+        }
+        this.features.push({
+          id: `f_${Date.now()}_${this.nextId++}`,
+          kind: 'point',
+          type: 'sym_crossing',
+          x: c.signX,
+          y: c.signY,
+          props: { label: '', scale: 0.85, crossingFeatureId: feature.id }
+        });
+      }
+    }
+
+    this._hideCrossingPrompt();
+    this._updateDescriptionPanel();
+    this.render();
+  }
+
   convertSteepSpansToViaduct(roadFeature) {
     if (!roadFeature || roadFeature.kind !== 'line' || !roadFeature.points?.length) return;
     const dense = flattenCurvePoints(roadFeature.points, roadFeature.props?.smooth !== false, 16);
@@ -3131,6 +3311,7 @@ class VirtualMapApp {
         this.selectedId = f.id;
         this.selectedIds = [f.id];
         this._checkRoadGradePrompt(f);
+        this._checkRailRoadCrossingPrompt(f);
         this._updateDescriptionPanel();
       } else if (added.length > 0 && splitSegment) {
         this.pushHistory();
@@ -3154,6 +3335,7 @@ class VirtualMapApp {
         this.selectedId = feat.id;
         this.selectedIds = [feat.id];
         this._checkRoadGradePrompt(feat);
+        this._checkRailRoadCrossingPrompt(feat);
         this._updateDescriptionPanel();
       }
       this.activeDraw = null;
@@ -3200,6 +3382,7 @@ class VirtualMapApp {
       this.selectedId = feat.id;
       this.selectedIds = [feat.id];
       this._checkRoadGradePrompt(feat);
+      this._checkRailRoadCrossingPrompt(feat);
       this._updateDescriptionPanel();
     }
     this.activeDraw = null;
@@ -4393,6 +4576,7 @@ class VirtualMapApp {
 const WATERWAY_TYPES = new Set(['river', 'canal']);
 const ROAD_CROSSING_WIDTHS = {
   road_expressway: 12,
+  road_expressway_oneway: 7.5,
   road_national: 9.5,
   road_local: 7.5,
   road_major: 5.5,

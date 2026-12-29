@@ -1,4 +1,4 @@
-import { t } from './i18n.js?v=24';
+import { t } from './i18n.js?v=25';
 
 /**
  * Korean Cartographic Symbol Catalog (우리나라 기호 · 공통 기호 · 세계 기호)
@@ -518,6 +518,16 @@ export const SYMBOL_CATALOG = [
     drawMode: 'point',
     defaultProps: { label: '주차장' },
     description: '공영주차장·노외주차장·환승주차장 위치를 파란 원형 P 기호로 표시합니다.'
+  },
+  {
+    id: 'sym_crossing',
+    name: '철도건널목',
+    shortName: '건널목',
+    category: 'korea',
+    origin: '우리나라 기호',
+    drawMode: 'point',
+    defaultProps: { label: '', scale: 0.9 },
+    description: '철도와 도로가 평면 교차하는 지점에 세우는 삼각형 철도건널목 주의 표지입니다.'
   },
   {
     id: 'sym_heritage',
@@ -1553,6 +1563,51 @@ export function drawPointSymbol(ctx, id, x, y, scale = 1, rotationDeg = 0, props
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText('P', 0.2, 0.5);
+      break;
+    }
+    case 'sym_crossing': {
+      // Korean railroad crossing warning sign (red-bordered yellow rounded triangle + steam locomotive)
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      ctx.moveTo(0, -6.4);
+      ctx.lineTo(6.2, 4.5);
+      ctx.lineTo(-6.2, 4.5);
+      ctx.closePath();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+      ctx.fillStyle = '#dc2626';
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.moveTo(0, -4.1);
+      ctx.lineTo(4.0, 3.0);
+      ctx.lineTo(-4.0, 3.0);
+      ctx.closePath();
+      ctx.fillStyle = '#facc15';
+      ctx.fill();
+
+      // Miniature black steam locomotive + smoke silhouette
+      ctx.fillStyle = '#111827';
+      ctx.fillRect(-2.1, 0.3, 3.3, 1.5); // boiler
+      ctx.fillRect(0.6, -0.5, 1.4, 2.3); // cab
+      ctx.fillRect(-1.7, -0.8, 0.7, 1.2); // smokestack
+      // wheels
+      [-1.5, -0.3, 1.1].forEach((wx) => {
+        ctx.beginPath();
+        ctx.arc(wx, 2.1, 0.52, 0, Math.PI * 2);
+        ctx.fill();
+      });
+      // puffing smoke trail
+      [
+        [-1.1, -1.5, 0.5],
+        [-0.3, -2.0, 0.65],
+        [0.6, -2.1, 0.55]
+      ].forEach(([sx, sy, sr]) => {
+        ctx.beginPath();
+        ctx.arc(sx, sy, sr, 0, Math.PI * 2);
+        ctx.fill();
+      });
       break;
     }
     case 'sym_heritage': {
